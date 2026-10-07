@@ -1,0 +1,8 @@
+{
+  "name": "Remix: WebSPSS v3.2",
+  "description": "Platform Single Page Application (SPA) profesional khusus untuk uji Hedonik dan analisis statistik.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
