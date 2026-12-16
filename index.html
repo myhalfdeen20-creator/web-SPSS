@@ -651,7 +651,7 @@ const defaultVariableDefs=JSON.parse(JSON.stringify(variableDefs));
 const HEDONIC_ONLY_VARS = ['recommended', 'purchase_intent'];
 const DEFAULT_SENSORY_KEYS = ['penampilan','warna','aroma','tekstur','rasa','aftertaste'];
 const DEFAULT_TARGET_KEYS = ['overall','recommended','purchase_intent'];
-function getActiveSensoryAttrs() { return activeVariables.filter(v => DEFAULT_SENSORY_KEYS.includes(v)); }
+function getActiveSensoryAttrs() { return activeVariables.filter(v => !DEFAULT_TARGET_KEYS.includes(v)); }
 function getActiveTargetAttrs() { return activeVariables.filter(v => DEFAULT_TARGET_KEYS.includes(v)); }
 function getActiveRowAttrsForMatrix() { const sensory = getActiveSensoryAttrs(); return activeVariables.includes('overall') ? [...sensory, 'overall'] : sensory; }
 function getAllActiveAnalysisAttrs() { const combined = [...getActiveSensoryAttrs()]; getActiveTargetAttrs().forEach(t => { if (!combined.includes(t)) combined.push(t); }); return combined; }
@@ -723,16 +723,18 @@ function generateT2BSummaryTableForSample(sampleIndex) {
 
 function generateDynamicKeterangan(sampleData, sensoryAttr, targetAttrs, totalResponden) {
     let keterangan = [];
-    let scoresSensory = sampleData.map(row => parseFloat(row[sensoryAttr]) || 0);
-    let countSuka = scoresSensory.filter(s => s >= 4).length;
-    let countTidakSuka = scoresSensory.filter(s => s <= 2).length;
-    let pctSuka = (countSuka / totalResponden) * 100;
-    let pctTidakSuka = (countTidakSuka / totalResponden) * 100;
-    let meanSensory = scoresSensory.reduce((a,b) => a+b, 0) / totalResponden;
+    let validScores = sampleData.map(row => parseFloat(row[sensoryAttr]) || 0).filter(v => v > 0);
+    let validCount = validScores.length;
+    if (validCount === 0) return 'Belum ada data valid';
+    let countSuka = validScores.filter(s => s >= 4).length;
+    let countTidakSuka = validScores.filter(s => s <= 2).length;
+    let pctSuka = (countSuka / validCount) * 100;
+    let pctTidakSuka = (countTidakSuka / validCount) * 100;
+    let meanSensory = validScores.reduce((a,b) => a+b, 0) / validCount;
     
-    keterangan.push(`<b>${pctSuka.toFixed(0)}%</b> panelis menyukai (${countSuka} dari ${totalResponden})`);
+    keterangan.push(`<b>${pctSuka.toFixed(0)}%</b> panelis menyukai (${countSuka} dari ${validCount})`);
     if (pctTidakSuka > 0) {
-        keterangan.push(`<b>${pctTidakSuka.toFixed(0)}%</b> tidak menyukai (${countTidakSuka} dari ${totalResponden})`);
+        keterangan.push(`<b>${pctTidakSuka.toFixed(0)}%</b> tidak menyukai (${countTidakSuka} dari ${validCount})`);
     }
     if (meanSensory >= 4.0) keterangan.push(`Mean: <b>${meanSensory.toFixed(2)}</b> (Sangat Baik)`);
     else if (meanSensory >= 3.0) keterangan.push(`Mean: <b>${meanSensory.toFixed(2)}</b> (Cukup)`);
@@ -799,8 +801,8 @@ function generateCrosstabFrequencyTable(x, y, labelX, labelY) {
 function getDriverOfLiking() {
     if (AppConfig.testMode !== TestMode.HEDONIK || !activeVariables.includes('overall')) return null;
     
-    const rowAttrs = getActiveRowAttrsForMatrix();
     const target = 'overall';
+    const rowAttrs = getActiveRowAttrsForMatrix().filter(attr => attr !== target);
     if (rowAttrs.length === 0) return null;
     
     const xAll = {};
@@ -989,7 +991,7 @@ function generateCrosstabWithSomersD(x, y, labelX, labelY, sampleLabel) {
         const getPColor = (p) => p <= 0.05 ? 'background:#d4edda; color:#155724;' : 'background:#f8d7da; color:#721c24;';
         
         let html = `<div class="crosstab-somers-section">`;
-        html += `<div class="section-title">${escapeHtml(labelX)} * ${escapeHtml(labelY)} ${sampleLabel ? `— ${sampleLabel}` : ''}</div>`;
+        html += `<div class="section-title">${escapeHtml(labelX)} * ${escapeHtml(labelY)} ${sampleLabel ? `— ${escapeHtml(sampleLabel)}` : ''}</div>`;
         html += crosstabHTML;
         
         html += `<div style="margin:10px 0; overflow-x:auto;">`;
@@ -1065,8 +1067,8 @@ function generateCorrelationTable() {
                         const strength = absD >= 0.8 ? 'sangat kuat' : (absD >= 0.6 ? 'kuat' : (absD >= 0.4 ? 'sedang' : (absD >= 0.2 ? 'lemah' : 'sangat lemah')));
                         const targetLabel = variableDefs[target]?.label || target;
                         const sigText = isSig ? 'signifikan' : 'tidak signifikan';
-                        if (sensory === 'overall') kesimpulanParts.push(`korelasi kesukaan keseluruhan terhadap ${targetLabel.toLowerCase()} ${strength}, korelasi ${sigText}`);
-                        else kesimpulanParts.push(`korelasi ${labelSensory.toLowerCase()} terhadap ${targetLabel.toLowerCase()} ${strength}, korelasi ${sigText}`);
+                        if (sensory === 'overall') kesimpulanParts.push(`korelasi kesukaan keseluruhan terhadap ${escapeHtml(targetLabel.toLowerCase())} ${strength}, korelasi ${sigText}`);
+                        else kesimpulanParts.push(`korelasi ${escapeHtml(labelSensory.toLowerCase())} terhadap ${escapeHtml(targetLabel.toLowerCase())} ${strength}, korelasi ${sigText}`);
                     } else {
                         html += `<td style="border:1px solid #999; padding:8px; text-align:center; background-color:#f0f0f0; color:#999;">n/a</td>`;
                     }
@@ -1125,8 +1127,8 @@ function generateCorrelationTablePerSample() {
                             const strength = absD >= 0.8 ? 'sangat kuat' : (absD >= 0.6 ? 'kuat' : (absD >= 0.4 ? 'sedang' : (absD >= 0.2 ? 'lemah' : 'sangat lemah')));
                             const targetLabel = variableDefs[target]?.label || target;
                             const sigText = isSig ? 'signifikan' : 'tidak signifikan';
-                            if (sensory === 'overall') kesimpulanParts.push(`korelasi kesukaan keseluruhan terhadap ${targetLabel.toLowerCase()} ${strength}, korelasi ${sigText}`);
-                            else kesimpulanParts.push(`korelasi ${labelSensory.toLowerCase()} terhadap ${targetLabel.toLowerCase()} ${strength}, korelasi ${sigText}`);
+                            if (sensory === 'overall') kesimpulanParts.push(`korelasi kesukaan keseluruhan terhadap ${escapeHtml(targetLabel.toLowerCase())} ${strength}, korelasi ${sigText}`);
+                            else kesimpulanParts.push(`korelasi ${escapeHtml(labelSensory.toLowerCase())} terhadap ${escapeHtml(targetLabel.toLowerCase())} ${strength}, korelasi ${sigText}`);
                         } else {
                             html += `<td style="border:1px solid #999; padding:8px; text-align:center; background-color:#f0f0f0; color:#999;">n/a</td>`;
                         }
@@ -1216,10 +1218,11 @@ function openTargetModal() {
     if (content) content.classList.remove('modal-shake');
 
     if (numSamples === 1) {
-        label.textContent = "Target Nilai (Gold Standard):";
-        examplesDiv.innerHTML = "<b>Contoh Format:</b><br>• <code>6.0</code> : Target rata-rata atribut adalah 6.0<br>• <code>5</code> : Target rata-rata atribut adalah 5";
-        document.getElementById('targetInput').placeholder = "Contoh: 6.0";
-        document.getElementById('targetInput').value = targetConfig.numericTarget || "5.0";
+        const maxScale = getActiveScale()?.points || 5;
+        label.textContent = `Target Nilai QC (Skala 1–${maxScale}):`;
+        examplesDiv.innerHTML = `<b>Contoh Format:</b><br>• <code>4.0</code> : Target rata-rata atribut adalah 4.0<br>• <code>4.5</code> : Target rata-rata atribut adalah 4.5`;
+        document.getElementById('targetInput').placeholder = "Contoh: 4.0";
+        document.getElementById('targetInput').value = targetConfig.numericTarget || "4.0";
     } else {
         label.textContent = "Format Target:";
         examplesDiv.innerHTML = "<b>Contoh Format:</b><br>• <code>B >= A</code> : Sampel B harus >= A<br>• <code>B, C >= A</code> : Sampel B dan C harus >= A<br>• <code>Kode B dan C >= Kode A</code>";
@@ -1249,11 +1252,15 @@ function validateTargetInput() {
     const statusDiv = document.getElementById('targetStatus'); 
     
     if (numSamples === 1) {
-        const val = parseFloat(input);
+        const val = parseFloat(input.replace(',', '.'));
+        const maxScale = getActiveScale()?.points || 5;
         if (isNaN(val)) {
             statusDiv.className = 'target-status invalid'; statusDiv.textContent = '❌ Harus berupa angka'; return false;
         }
-        statusDiv.className = 'target-status valid'; statusDiv.textContent = `✅ Target valid`; return true;
+        if (val < 1 || val > maxScale) {
+            statusDiv.className = 'target-status invalid'; statusDiv.textContent = `❌ Nilai target harus antara 1 sampai ${maxScale}`; return false;
+        }
+        statusDiv.className = 'target-status valid'; statusDiv.textContent = `✅ Target valid (${val.toFixed(2)})`; return true;
     }
 
     if (!input.includes('>=')) { statusDiv.className = 'target-status invalid'; statusDiv.textContent = '❌ Harus mengandung ">="'; return false; } 
@@ -1272,7 +1279,7 @@ async function saveTarget() {
     if (!validateTargetInput()) { await customAlert('Format tidak valid!'); return; } 
     
     if (numSamples === 1) {
-        targetConfig.numericTarget = parseFloat(input);
+        targetConfig.numericTarget = parseFloat(input.replace(',', '.'));
         targetConfig.isValid = true;
     } else {
         const parsed = parseTargetString(input); 
@@ -1289,7 +1296,7 @@ async function saveTarget() {
     }
 }
 function resolveTargetIndices(codes) { const indices = []; codes.forEach(code => { const codeUpper = code.toUpperCase(); const letterIdx = sampleNames.findIndex((_, i) => getColLetter(i) === codeUpper); if (letterIdx !== -1) { indices.push(letterIdx); return; } const nameIdx = sampleNames.findIndex(s => s.toUpperCase().includes(codeUpper)); if (nameIdx !== -1) indices.push(nameIdx); }); return indices; }
-function evaluateTargetFromResults(anovaResults) { if (!anovaResults || Object.keys(anovaResults).length===0) return { passCount:0, total:0, details:[], baseIndices:[], treatIndices:[] }; const parsed = parseTargetString(targetConfig.rawInput); if (!parsed) return { passCount:0, total:0, details:[], error:'Target tidak valid', baseIndices:[], treatIndices:[] }; const baseIndices = resolveTargetIndices(parsed.baselines); const treatIndices = resolveTargetIndices(parsed.treatments); if (baseIndices.length===0 || treatIndices.length===0) return { passCount:0, total:0, details:[], error:'Sampel tidak ditemukan', baseIndices:[], treatIndices:[] }; let passCount = 0; const total = Object.keys(anovaResults).length; const details = []; Object.entries(anovaResults).forEach(([attr, result]) => { if (!result.sampleMeans) return; const baseMeans = baseIndices.map(i => result.sampleMeans[i]||0); const avgBaseMean = baseMeans.reduce((a,b)=>a+b,0)/baseMeans.length; const treatMeans = treatIndices.map(i => ({ name: escapeHtml(sampleNames[i]), mean: result.sampleMeans[i]||0, pass: (result.sampleMeans[i]||0) >= avgBaseMean })); const allPass = treatMeans.every(t => t.pass); if (allPass) passCount++; details.push({ attr: escapeHtml(attr), pass: allPass, avgBaseMean, treatMeans }); }); return { passCount, total, details, baseIndices, treatIndices }; }
+function evaluateTargetFromResults(anovaResults) { if (!anovaResults || Object.keys(anovaResults).length===0) return { passCount:0, total:0, details:[], baseIndices:[], treatIndices:[] }; const parsed = parseTargetString(targetConfig.rawInput); if (!parsed) return { passCount:0, total:0, details:[], error:'Target tidak valid', baseIndices:[], treatIndices:[] }; const baseIndices = resolveTargetIndices(parsed.baselines); const treatIndices = resolveTargetIndices(parsed.treatments); if (baseIndices.length===0 || treatIndices.length===0) return { passCount:0, total:0, details:[], error:'Sampel tidak ditemukan', baseIndices:[], treatIndices:[] }; let passCount = 0; const total = Object.keys(anovaResults).length; const details = []; Object.entries(anovaResults).forEach(([attr, result]) => { if (!result.sampleMeans) return; const baseMeans = baseIndices.map(i => result.sampleMeans[i]||0); const avgBaseMean = baseMeans.reduce((a,b)=>a+b,0)/baseMeans.length; const treatMeans = treatIndices.map(i => ({ name: escapeHtml(sampleNames[i]), rawName: sampleNames[i], mean: result.sampleMeans[i]||0, pass: (result.sampleMeans[i]||0) >= avgBaseMean })); const allPass = treatMeans.every(t => t.pass); if (allPass) passCount++; details.push({ attr: escapeHtml(attr), rawAttr: attr, pass: allPass, avgBaseMean, treatMeans }); }); return { passCount, total, details, baseIndices, treatIndices }; }
 
 // ==================== P-VALUE ====================
 function logGamma(x) {
@@ -1374,20 +1381,24 @@ function generateDynamicSummaryHTML() {
 if (!lastAnalysisResults || !lastAnalysisResults.anovaResults)
 return '<p style="color:#d93025;">⚠️ Tidak ada data analisis.</p>';
 const ar = lastAnalysisResults.anovaResults;
+const fr = lastAnalysisResults.friedResults || {};
+const useFriedmanFallback = !!lastAnalysisResults.useFriedmanFallback;
+const isAttrSig = (attr) => useFriedmanFallback ? (fr[attr]?.isSig ?? ar[attr]?.sig ?? false) : (ar[attr]?.sig ?? false);
 const n = dataRows.length, k = numSamples;
 const modeLabel = lastAnalysisResults.analysisMode === TestMode.HEDONIK ? 'Hedonik' : 'Deskriptif';
 const targetStr = targetConfig.rawInput || 'Tidak diatur';
 const targetEval = evaluateTargetFromResults(ar);
 const pref = calculatePreferenceRanking();
-const scale = getActiveScale();
+const scale = AppConfig.scales[lastAnalysisResults.analysisMode || AppConfig.testMode] || getActiveScale();
 const pk = getActivePK();
 const sl = getActiveSL();
 const spiderData = lastAnalysisResults.spiderData;
 const spiderLabels = lastAnalysisResults.spiderLabels || pk.map(p => variableDefs[p]?.label || p);
-const sigAttrs = Object.entries(ar).filter(([,v]) => v.sig).map(([k]) => k);
-const nonSigAttrs = Object.entries(ar).filter(([,v]) => !v.sig).map(([k]) => k);
+const sigAttrs = Object.keys(ar).filter(attr => isAttrSig(attr));
+const nonSigAttrs = Object.keys(ar).filter(attr => !isAttrSig(attr));
 const winner = pref.ranking[0];
 const second = pref.ranking[1];
+const hasPrefData = pref.ranking.length > 0 && pref.ranking[0].score > 0;
 let html = `<div class="summary-container"><h2>📊 SUMMARY REPORT — ${modeLabel.toUpperCase()}</h2>`;
 html += `<h3>🎯 Target</h3>`;
 html += `<div class="target-display-box"><strong>${escapeHtml(targetStr)}</strong></div>`;
@@ -1406,26 +1417,30 @@ html += `<td><b>${d.avgBaseMean.toFixed(2)}</b></td></tr>`;
 });
 html += `</table>`;
 }
-html += `<h3>📊 Signifikansi</h3>`;
+html += `<h3>📊 Signifikansi${useFriedmanFallback ? ' (Acuan Non-Parametrik Friedman)' : ''}</h3>`;
 html += `<table class="summary-table"><tr><th>Atribut</th>`;
 sampleNames.forEach((n,i) => html += `<th>${getColLetter(i)}</th>`);
 html += `<th>p-value</th><th>Sig vs α=0.05</th><th>Kesimpulan</th></tr>`;
 Object.keys(ar).forEach(attr => {
 const a = ar[attr];
+const f = fr[attr];
 html += `<tr><td>${escapeHtml(attr)}</td>`;
 for (let s = 0; s < k; s++) html += `<td>${a.sampleMeans ? a.sampleMeans[s].toFixed(2) : '-'}</td>`;
 const pVal = a.pValue ?? NaN;
 const pStr = isNaN(pVal) ? 'N/A' : pVal.toFixed(4);
-const isSig = a.sig;
+const isSig = isAttrSig(attr);
+const sigText = useFriedmanFallback && f
+    ? (f.isSig ? `χ² = ${f.chi2.toFixed(2)} (< 0.05)` : `χ² = ${f.chi2.toFixed(2)} (≥ 0.05)`)
+    : (isNaN(pVal) ? 'N/A' : (isSig ? `p = ${pVal.toFixed(4)} < 0.05` : `p = ${pVal.toFixed(4)} ≥ 0.05`));
 html += `<td>${pStr}</td>`;
-html += `<td class="${isSig ? 'sig-yes' : 'sig-no'}">${isNaN(pVal) ? 'N/A' : (isSig ? `p = ${pVal.toFixed(4)} < 0.05` : `p = ${pVal.toFixed(4)} ≥ 0.05`)}</td>`;
-html += `<td class="${isSig ? 'sig-yes' : 'sig-no'}">${isSig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan'}</td></tr>`;
+html += `<td class="${isSig ? 'sig-yes' : 'sig-no'}">${sigText}</td>`;
+html += `<td class="${isSig ? 'sig-yes' : 'sig-no'}">${isSig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan'}${useFriedmanFallback ? ' (Friedman)' : ''}</td></tr>`;
 });
 html += `</table>`;
 
 html += `<h3>📈 Pembahasan Signifikansi</h3>`;
 html += `<div style="background:#f8f9fa;border-left:4px solid #1a73e8;padding:15px;margin:10px 0;border-radius:4px; text-align:justify; line-height:1.8;">`;
-html += `<p>Berdasarkan tabel signifikansi di atas, dapat diamati bahwa dari total <b>${Object.keys(ar).length} atribut</b> yang diuji, terdapat <b>${sigAttrs.length} atribut yang menunjukkan perbedaan signifikan</b> (p < 0.05) dan <b>${nonSigAttrs.length} atribut yang tidak menunjukkan perbedaan signifikan</b> (p ≥ 0.05) antar sampel.</p>`;
+html += `<p>Berdasarkan tabel signifikansi di atas (${useFriedmanFallback ? 'uji Non-Parametrik Friedman sebagai acuan utama' : 'analisis ANOVA'}), dapat diamati bahwa dari total <b>${Object.keys(ar).length} atribut</b> yang diuji, terdapat <b>${sigAttrs.length} atribut yang menunjukkan perbedaan signifikan</b> (p < 0.05) dan <b>${nonSigAttrs.length} atribut yang tidak menunjukkan perbedaan signifikan</b> (p ≥ 0.05) antar sampel.</p>`;
 if (sigAttrs.length > 0) {
 html += `<p>Atribut-atribut yang berbeda signifikan, yaitu <b>${sigAttrs.map(a => escapeHtml(a)).join(', ')}</b>, merupakan indikator utama bahwa perlakuan atau formulasi pada masing-masing sampel memberikan dampak yang nyata terhadap persepsi panelis. Hal ini berarti panelis dapat dengan jelas membedakan kualitas sampel-sampel tersebut berdasarkan atribut-atribut ini. Perbedaan yang signifikan ini menjadi landasan statistik yang kuat untuk melakukan pemetaan profil sensoris dan penentuan produk unggulan.</p>`;
 }
@@ -1464,7 +1479,7 @@ name: sampleNames[si], means: means, labels: spiderLabels, avg: avg, max: maxVal
 }
 html += `<p style="text-align:justify;line-height:1.8;margin-bottom:15px;">`;
 html += `<b>📋 Gambaran Umum Profil Sensoris:</b> Spider Web Chart di atas memvisualisasikan profil sensoris dari ${k} sampel yang diuji berdasarkan ${spiderLabels.length} atribut. `;
-html += `Setiap sumbu pada diagram mewakili satu atribut sensoris dengan skala 1 hingga 5, di mana nilai yang lebih tinggi menunjukkan intensitas atau tingkat kesukaan yang lebih besar. `;
+html += `Setiap sumbu pada diagram mewakili satu atribut sensoris dengan skala 1 hingga ${scale.points}, di mana nilai yang lebih tinggi menunjukkan intensitas atau tingkat kesukaan yang lebih besar. `;
 html += `Bentuk polygon yang terbentuk dari penghubungan titik-titik nilai pada setiap sumbu memberikan gambaran visual yang komprehensif tentang karakteristik unik setiap sampel. `;
 html += `Semakin luas area yang ditutupi oleh polygon, semakin tinggi secara keseluruhan penilaian panelis terhadap sampel tersebut pada seluruh atribut yang diukur. `;
 html += `Dari visualisasi ini, dapat diamati bahwa terdapat perbedaan pola profil yang cukup mencolok antar sampel, yang mengindikasikan bahwa masing-masing sampel memiliki karakteristik sensoris yang berbeda-beda dan dapat dibedakan secara jelas oleh panelis.`;
@@ -1475,7 +1490,7 @@ html += `<div style="background:#f8f9fa;border-left:4px solid ${color};padding:1
 html += `<h5 style="background:${color};color:white;padding:6px 12px;border-radius:4px;margin:0 0 10px 0;font-size:12px;">🔍 Analisis Mendalam: ${escapeHtml(sample.name)}</h5>`;
 html += `<p style="text-align:justify;line-height:1.8;margin-bottom:10px;">`;
 html += `<b>Profil Keseluruhan ${escapeHtml(sample.name)}:</b> `;
-html += `Sampel ${escapeHtml(sample.name)} menunjukkan rata-rata keseluruhan sebesar <b>${sample.avg.toFixed(2)}</b> dari skala 5, `;
+html += `Sampel ${escapeHtml(sample.name)} menunjukkan rata-rata keseluruhan sebesar <b>${sample.avg.toFixed(2)}</b> dari skala ${scale.points}, `;
 if (sample.avg >= 4.0) html += `yang menunjukkan bahwa secara keseluruhan sampel ini <b>sangat disukai</b> oleh panelis. `;
 else if (sample.avg >= 3.0) html += `yang menunjukkan bahwa secara keseluruhan sampel ini berada pada tingkat <b>cukup disukai</b> oleh panelis. `;
 else html += `yang menunjukkan bahwa secara keseluruhan sampel ini <b>kurang disukai</b> oleh panelis dan memerlukan perbaikan. `;
@@ -1523,7 +1538,7 @@ const worstSample = sortedSamples[sortedSamples.length - 1];
 const gap = bestSample.avg - worstSample.avg;
 const isTwoSamples = k === 2;
 const isAvgEqual = isTwoSamples && Math.abs(gap) < 0.001;
-const isTie5050 = isTwoSamples && pref.ranking.length >= 2 && (pref.ranking[0].score === pref.ranking[1].score || Math.abs(pref.ranking[0].percentage - pref.ranking[1].percentage) < 0.05);
+const isTie5050 = isTwoSamples && hasPrefData && pref.ranking.length >= 2 && (pref.ranking[0].score === pref.ranking[1].score || Math.abs(pref.ranking[0].percentage - pref.ranking[1].percentage) < 0.05);
 
 if (isTwoSamples) {
     if (isAvgEqual) {
@@ -1565,12 +1580,14 @@ html += `</table>`;
 
 html += `<h3>📈 Pembahasan Preferensi Panelis</h3>`;
 html += `<p style="text-align:justify;line-height:1.8;margin-bottom:10px;"><b>🏆 Hasil Preferensi:</b> `;
-if (isTie5050) {
+if (!hasPrefData) {
+    html += `Data preferensi panelis belum diisi (total 0 poin pada kolom PREFERENSI), sehingga peringkat preferensi keseluruhan belum dapat ditentukan.</p>`;
+} else if (isTie5050) {
     html += `Berdasarkan metode pembobotan peringkat (Borda count), kedua sampel (<b>${escapeHtml(pref.ranking[0].name)}</b> dan <b>${escapeHtml(pref.ranking[1].name)}</b>) memperoleh hasil yang <b>berimbang sempurna (50% : 50%)</b> dengan perolehan masing-masing <b>${pref.ranking[0].score} poin (rata-rata ${pref.ranking[0].average.toFixed(2)} poin per panelis)</b> atau <b>50.0%</b> dari seluruh poin preferensi. Responden panelis terbagi secara merata dalam menentukan pilihannya, sehingga secara preferensi tidak ada sampel yang lebih unggul dibandingkan yang lain. Temuan ini menegaskan bahwa kedua formulasi memiliki daya terima yang setara di mata konsumen.</p>`;
 } else if (winner) {
     if (isTwoSamples) {
         html += `Berdasarkan metode pembobotan peringkat (Borda count), <b>${escapeHtml(winner.name)}</b> memperoleh preferensi <b>lebih tinggi</b> dengan total <b>${winner.score} poin (rata-rata ${winner.average.toFixed(2)} poin per panelis)</b> atau <b>${winner.percentage.toFixed(1)}%</b> dari seluruh poin preferensi. Sementara itu, <b>${escapeHtml(second.name)}</b> menempati posisi dengan preferensi <b>lebih rendah</b> yaitu ${second.score} poin (${second.percentage.toFixed(1)}%). `;
-        const winnerIdx = sampleNames.indexOf(winner.name);
+        const winnerIdx = winner.idx ?? sampleNames.indexOf(winner.name);
         if (winnerIdx >= 0 && sampleMeansData[winnerIdx]) {
             const winnerData = sampleMeansData[winnerIdx];
             html += `Perolehan preferensi yang lebih tinggi pada ${escapeHtml(winner.name)} sejalan dengan profil sensorisnya yang menunjukkan rata-rata <b>${winnerData.avg.toFixed(2)}</b>, didukung keunggulan pada <b>${escapeHtml(winnerData.maxLabel)}</b> (${winnerData.max.toFixed(2)}). `;
@@ -1579,7 +1596,7 @@ if (isTie5050) {
     } else {
         html += `Berdasarkan metode pembobotan peringkat (Borda count), <b>${escapeHtml(winner.name)}</b> tampil sebagai pemenang dengan total <b>${winner.score} poin (rata-rata ${winner.average.toFixed(2)} poin per panelis)</b> yang mencakup <b>${winner.percentage.toFixed(1)}%</b> dari seluruh poin preferensi. `;
         if (second) html += `Posisi kedua ditempati oleh <b>${escapeHtml(second.name)}</b> dengan ${second.score} poin (${second.percentage.toFixed(1)}%). `;
-        const winnerIdx = sampleNames.indexOf(winner.name);
+        const winnerIdx = winner.idx ?? sampleNames.indexOf(winner.name);
         if (winnerIdx >= 0 && sampleMeansData[winnerIdx]) {
             const winnerData = sampleMeansData[winnerIdx];
             html += `Kemenangan ${escapeHtml(winner.name)} sejalan dengan profil sensorisnya yang menunjukkan rata-rata <b>${winnerData.avg.toFixed(2)}</b>, dengan kekuatan utama pada <b>${escapeHtml(winnerData.maxLabel)}</b> (${winnerData.max.toFixed(2)}). `;
@@ -1593,7 +1610,7 @@ html += `<div style="background:#f8f9fa;border-left:4px solid #1a73e8;padding:15
 
 html += `<p style="text-align:justify;line-height:1.8;margin-bottom:10px;"><b>📊 Signifikansi Data (Uji Rasa):</b> `;
 if (sigAttrs.length > 0) {
-    html += `Secara statistik, panelis dapat merasakan <b>perbedaan yang nyata</b> pada atribut <b>${sigAttrs.map(a => escapeHtml(a)).join(', ')}</b>. Sampel-sampel menunjukkan karakter yang berbeda nyata pada atribut ini. Di sisi lain, atribut <b>${nonSigAttrs.map(a => escapeHtml(a)).join(', ')}</b> terasa identik antar sampel (tidak bisa dibedakan).</p>`;
+    html += `Secara statistik, panelis dapat merasakan <b>perbedaan yang nyata</b> pada atribut <b>${sigAttrs.map(a => escapeHtml(a)).join(', ')}</b>. Sampel-sampel menunjukkan karakter yang berbeda nyata pada atribut ini. Di sisi lain, atribut <b>${nonSigAttrs.length > 0 ? nonSigAttrs.map(a => escapeHtml(a)).join(', ') : 'lainnya'}</b> ${nonSigAttrs.length > 0 ? 'terasa identik antar sampel (tidak bisa dibedakan).' : 'tidak ada yang tersisa karena seluruh atribut berbeda signifikan.'}</p>`;
 } else {
     html += `Secara statistik, <b>tidak ada atribut yang berbeda secara nyata</b> (semua p ≥ 0.05). Jika panelis melakukan <i>Blind Test</i>, mereka tidak akan bisa membedakan kualitas antar sampel. Semua formulasi terasa setara.</p>`;
 }
@@ -1609,7 +1626,9 @@ if (isTwoSamples) {
     html += `Berdasarkan pemetaan, <b>${escapeHtml(bestSample.name)}</b> memiliki keseimbangan rasa paling unggul dengan skor rata-rata tertinggi (<b>${bestSample.avg.toFixed(2)}</b>). Kualitas rasa paling jatuh ada pada <b>${escapeHtml(worstSample.name)}</b> (<b>${worstSample.avg.toFixed(2)}</b>). Pembeda paling tajam antar produk terletak di atribut <b>${escapeHtml(mostVariedAttr.label)}</b>.</p>`;
 }
 
-if (isTie5050) {
+if (!hasPrefData) {
+    html += `<p style="text-align:justify;line-height:1.8;margin-bottom:10px;"><b>🏆 Preferensi Panelis:</b> Data preferensi panelis belum diisi pada kolom PREFERENSI sehingga belum ada pemeringkatan pilihan.</p>`;
+} else if (isTie5050) {
     html += `<p style="text-align:justify;line-height:1.8;margin-bottom:10px;"><b>🏆 Preferensi Panelis (Seimbang 50:50):</b> Hasil evaluasi preferensi menunjukkan pembagian yang <b>seimbang sempurna</b> antara <b>${escapeHtml(pref.ranking[0].name)}</b> dan <b>${escapeHtml(pref.ranking[1].name)}</b> dengan masing-masing meraih <b>50.0%</b> dari total poin preferensi. Tidak ada sampel yang lebih unggul secara preferensi; respon panelis terbagi secara merata.</p>`;
 } else if (winner) {
     if (isTwoSamples) {
@@ -1627,7 +1646,9 @@ html += `</div>`;
 html += `<h3>📋 Rekomendasi & Tindak Lanjut R&D</h3>`;
 html += `<div style="background:#e8f5e9;border-left:4px solid #4caf50;padding:15px;margin:10px 0;border-radius:4px;"><ol style="line-height:1.8;">`;
 
-if (isTie5050) {
+if (!hasPrefData) {
+    html += `<li><b>Lengkapi Data Preferensi:</b> Lengkapi kolom <code>PREFERENSI</code> panelis atau gunakan hasil profil rata-rata atribut (${escapeHtml(bestSample.name)}: rata-rata ${bestSample.avg.toFixed(2)}) sebagai dasar evaluasi keputusan produksi.</li>`;
+} else if (isTie5050) {
     html += `<li><b>Keputusan Produksi (Preferensi Seimbang):</b> Mengingat preferensi panelis berimbang sempurna (50% : 50%) antara <b>${escapeHtml(pref.ranking[0].name)}</b> dan <b>${escapeHtml(pref.ranking[1].name)}</b>, keputusan formulasi untuk <i>scale-up</i> produksi massal dapat ditentukan berdasarkan pertimbangan efisiensi biaya pokok produksi (<i>COGS</i>), kemudahan pengadaan bahan baku, atau stabilitas lini produksi, karena kedua sampel terbukti memiliki penerimaan yang sama kuat di mata konsumen tanpa ada sampel yang lebih unggul.</li>`;
     html += `<li><b>Fleksibilitas Formulasi Cadangan:</b> Kedua formula dapat saling berfungsi sebagai substitusi utama maupun cadangan dengan risiko perubahan penerimaan konsumen yang minimal.</li>`;
 } else if (winner) {
@@ -1672,6 +1693,27 @@ return html;
 }
 
 
+function printHtmlViaIframe(fullHtml) {
+  const oldFrame = document.getElementById('__printFrame');
+  if (oldFrame) oldFrame.remove();
+  const iframe = document.createElement('iframe');
+  iframe.id = '__printFrame';
+  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow.document;
+  doc.open();
+  doc.write(fullHtml);
+  doc.close();
+  setTimeout(() => {
+    try {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    } catch (e) {
+      window.print();
+    }
+  }, 450);
+}
+
 async function downloadSummaryPDF() { 
 if (dataRows.length < 3) {
     await customAlert('⚠️ Minimal diperlukan 3 panelis lengkap untuk membuat Summary PDF.');
@@ -1687,6 +1729,7 @@ if (!lastAnalysisResults || !lastAnalysisResults.anovaResults) {
     updateStatus('⏳ Menjalankan analisis...');
     await runAnalysisWithAssumptionCheck(false);
     if (!lastAnalysisResults || !lastAnalysisResults.anovaResults) return;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 }
 
 const fileName = await promptExportFileName('summary_pdf');
@@ -1694,15 +1737,24 @@ if (!fileName) return;
 
 let html = generateDynamicSummaryHTML(); 
 
-// Convert canvas to image if available
+// Render chart image reliably (from existing DOM canvas or offscreen canvas)
+let imgData = null;
 const spCanvas = document.querySelector('canvas[id^="summarySpiderChart_"]') || document.querySelector('canvas[id^="spiderChart"]');
-if (spCanvas) {
-    const imgData = spCanvas.toDataURL('image/png');
+if (spCanvas && spCanvas.width > 0 && spCanvas.height > 0) {
+    try { imgData = spCanvas.toDataURL('image/png'); } catch (e) {}
+}
+if (!imgData && window.__summaryChartConfig && window.__summaryChartConfig.labels?.length >= 3) {
+    try {
+        const tmp = document.createElement('canvas');
+        tmp.width = 550;
+        tmp.height = 620;
+        drawSpiderChartToCanvas(tmp, window.__summaryChartConfig.data, window.__summaryChartConfig.labels, window.__summaryChartConfig.sampleNames);
+        imgData = tmp.toDataURL('image/png');
+    } catch (e) {}
+}
+if (imgData) {
     html = html.replace(/<div class="spider-chart-container">.*?<\/div>/, `<div class="spider-chart-container" style="text-align:center; margin: 20px 0; page-break-inside: avoid;"><img src="${imgData}" style="max-width: 100%; height: auto; max-height: 500px;" alt="Spider Chart"></div>`);
 }
-
-const pdfWindow = window.open('','_blank','width=1000,height=800'); 
-if(!pdfWindow){await customAlert('Popup diblokir!');return;} 
 
 const style = `
     @page { margin: 15mm 15mm 20mm 15mm; }
@@ -1738,7 +1790,8 @@ const style = `
 `;
 
 const timestamp = new Date().toLocaleString();
-pdfWindow.document.write(`<!DOCTYPE html><html><head><title>${fileName.replace(/\.pdf$/i, '')}</title><style>${style}</style></head><body>
+const safeTitle = escapeHtml(fileName.replace(/\.pdf$/i, ''));
+printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${safeTitle}</title><style>${style}</style></head><body>
 <div class="print-footer">Dicetak dari WebSPSS v3.2 pada ${timestamp}</div>
 <table>
   <thead><tr><td><div style="height: 10px;"></div></td></tr></thead>
@@ -1749,15 +1802,82 @@ pdfWindow.document.write(`<!DOCTYPE html><html><head><title>${fileName.replace(/
   </tbody>
   <tfoot><tr><td><div style="height: 30px;"></div></td></tr></tfoot>
 </table>
-<script>window.onload=function(){setTimeout(function(){window.print();setTimeout(function(){window.close();},500);},800);}<\/script></body></html>`); 
-pdfWindow.document.close(); 
+</body></html>`);
 }
 
 
 
 
 // ==================== MODE TOGGLE ====================
-async function toggleTestMode() { if (dataRows.length > 0) { if (!(await customConfirm(`⚠️ Mengubah mode akan mempengaruhi data.\nLanjutkan?`))) return; } saveState(); AppConfig.testMode = AppConfig.testMode === TestMode.HEDONIK ? TestMode.DESKRIPTIF : TestMode.HEDONIK; const scale = getActiveScale(); if (AppConfig.testMode === TestMode.HEDONIK) activeVariables = ['penampilan','warna','aroma','tekstur','rasa','aftertaste','overall','recommended','purchase_intent']; else activeVariables = ['penampilan','warna','aroma','tekstur','rasa','aftertaste','overall']; activeVariables.forEach(key => { if (variableDefs[key]) { if (key === 'overall') variableDefs[key].hedonik = AppConfig.testMode===TestMode.HEDONIK?'OVERALL LIKING':'OVERALL INTENSITY'; else variableDefs[key].hedonik = `${scale.prefix} ${variableDefs[key].label.toUpperCase()}`; } }); document.getElementById('btnToggleMode').textContent = `🔄 Mode: ${getModeLabel()}`; const ind = document.getElementById('modeIndicator'); ind.className = `mode-indicator ${AppConfig.testMode}`; ind.textContent = AppConfig.testMode.toUpperCase(); dataColumns = generateColumns(); editMode = false; activeCell = { row: 0, col: 0 }; selStart = null; selEnd = null; initTable(); clearOutput(); updateStatus(`🔄 Mode: ${getModeLabel()}`); if (AppConfig.testMode === TestMode.HEDONIK) { showToast('🔄 Mode aktif: Hedonik (Skala 1–5: Sangat Tidak Suka → Sangat Suka)', 'info', 3500); } else { showToast('🔄 Mode aktif: Deskriptif (Skala 1–5: Sangat Rendah → Sangat Tinggi)', 'info', 3500); } }
+async function toggleTestMode() {
+  if (dataRows.length > 0) {
+    if (!(await customConfirm(`⚠️ Mengubah mode akan menyesuaikan kolom atribut ke mode baru (skor atribut yang sama tetap dipertahankan).\nLanjutkan?`))) return;
+  }
+  saveState();
+  const oldColsByKeyAndSample = {};
+  for (let s = 1; s <= numSamples; s++) {
+    const sf = s === 1 ? '' : s;
+    activeVariables.forEach(k => {
+      oldColsByKeyAndSample[`${k}_${s}`] = (variableDefs[k]?.hedonik || k) + sf;
+    });
+  }
+
+  AppConfig.testMode = AppConfig.testMode === TestMode.HEDONIK ? TestMode.DESKRIPTIF : TestMode.HEDONIK;
+  const scale = getActiveScale();
+  if (AppConfig.testMode === TestMode.HEDONIK) {
+    HEDONIC_ONLY_VARS.forEach(hk => {
+      if (!variableDefs[hk] && defaultVariableDefs[hk]) {
+        variableDefs[hk] = JSON.parse(JSON.stringify(defaultVariableDefs[hk]));
+      }
+      if (!activeVariables.includes(hk)) activeVariables.push(hk);
+    });
+  } else {
+    activeVariables = activeVariables.filter(k => !HEDONIC_ONLY_VARS.includes(k));
+    if (activeVariables.length === 0) activeVariables = ['penampilan','warna','aroma','tekstur','rasa','aftertaste','overall'];
+  }
+
+  activeVariables.forEach(key => {
+    if (variableDefs[key]) {
+      if (key === 'overall') variableDefs[key].hedonik = AppConfig.testMode===TestMode.HEDONIK?'OVERALL LIKING':'OVERALL INTENSITY';
+      else variableDefs[key].hedonik = `${scale.prefix} ${variableDefs[key].label.toUpperCase()}`;
+    }
+  });
+
+  const newCols = generateColumns();
+  const baseCols = ['Nama Panelis','Jenis Kelamin','Usia','Departement','PREFERENSI','ALASAN'];
+  dataRows = dataRows.map(oldRow => {
+    const newRow = {};
+    baseCols.forEach(c => { newRow[c] = oldRow[c] !== undefined ? oldRow[c] : ''; });
+    for (let s = 1; s <= numSamples; s++) {
+      const sf = s === 1 ? '' : s;
+      activeVariables.forEach(k => {
+        const newCol = (variableDefs[k]?.hedonik || k) + sf;
+        const oldCol = oldColsByKeyAndSample[`${k}_${s}`];
+        const val = (oldCol && oldRow[oldCol] !== undefined) ? oldRow[oldCol] : (oldRow[newCol] !== undefined ? oldRow[newCol] : '');
+        newRow[newCol] = val;
+      });
+    }
+    return newRow;
+  });
+
+  document.getElementById('btnToggleMode').textContent = `🔄 Mode: ${getModeLabel()}`;
+  const ind = document.getElementById('modeIndicator');
+  ind.className = `mode-indicator ${AppConfig.testMode}`;
+  ind.textContent = AppConfig.testMode.toUpperCase();
+  dataColumns = newCols;
+  editMode = false;
+  activeCell = { row: 0, col: 0 };
+  selStart = null;
+  selEnd = null;
+  initTable();
+  clearOutput();
+  updateStatus(`🔄 Mode: ${getModeLabel()}`);
+  if (AppConfig.testMode === TestMode.HEDONIK) {
+    showToast('🔄 Mode aktif: Hedonik (Skala 1–5: Sangat Tidak Suka → Sangat Suka)', 'info', 3500);
+  } else {
+    showToast('🔄 Mode aktif: Deskriptif (Skala 1–5: Sangat Lemah → Sangat Kuat)', 'info', 3500);
+  }
+}
 function getModeLabel() { return AppConfig.testMode === TestMode.HEDONIK ? 'Hedonik' : 'Deskriptif'; }
 
 
@@ -1804,12 +1924,12 @@ async function closeVariableManager(force = false) {
   pendingActiveVars = null; 
 }
 // --- FITUR VARIABLE MANAGER BARU ---
-function renderVarList(){const list=document.getElementById('varList');if(!pendingActiveVars||pendingActiveVars.length===0){list.innerHTML='<div style="text-align:center;padding:20px;color:#999;">Tidak ada variabel.</div>';return;}let html='';pendingActiveVars.forEach((key,index)=>{const def=pendingVarDefs[key]||{label:key,hedonik:getActiveScale().prefix+' '+key.toUpperCase()};const isHedonicOnly=HEDONIC_ONLY_VARS.includes(key);const badge=isHedonicOnly?' <span style="color:#1a73e8;font-size:8px;">[Hedonik]</span>':'';html+=`<div class="var-item"><div style="display:flex; flex-direction:column; gap:2px; margin-right:5px;"><button type="button" style="padding:1px 4px; font-size:8px; cursor:pointer; background:#f0f0f0; color:#333; border:1px solid #ccc; border-radius:2px;" onclick="moveVar(-1, ${index})" ${index===0?'disabled':''}>▲</button><button type="button" style="padding:1px 4px; font-size:8px; cursor:pointer; background:#f0f0f0; color:#333; border:1px solid #ccc; border-radius:2px;" onclick="moveVar(1, ${index})" ${index===pendingActiveVars.length-1?'disabled':''}>▼</button></div><span class="var-key">🔑 ${escapeHtml(key)}${badge}</span><input class="var-label-input" value="${escapeHtml(def.label)}" onchange="pendingVarDefs['${key}'].label=this.value" placeholder="Label Tampilan"><input class="var-hedonik-input" value="${escapeHtml(def.hedonik)}" onchange="pendingVarDefs['${key}'].hedonik=this.value" placeholder="Hedonik Tampilan"><button type="button" onclick="removeVarItem('${key}')" style="background:#d93025; color:white; border:none; border-radius:3px; padding:3px 6px;">✕</button></div>`;});list.innerHTML=html;}
+function renderVarList(){const list=document.getElementById('varList');if(!pendingActiveVars||pendingActiveVars.length===0){list.innerHTML='<div style="text-align:center;padding:20px;color:#999;">Tidak ada variabel.</div>';return;}let html='';pendingActiveVars.forEach((key,index)=>{const def=pendingVarDefs[key]||{label:key,hedonik:getActiveScale().prefix+' '+key.toUpperCase()};const isHedonicOnly=HEDONIC_ONLY_VARS.includes(key);const badge=isHedonicOnly?' <span style="color:#1a73e8;font-size:8px;">[Hedonik]</span>':'';html+=`<div class="var-item"><div style="display:flex; flex-direction:column; gap:2px; margin-right:5px;"><button type="button" style="padding:1px 4px; font-size:8px; cursor:pointer; background:#f0f0f0; color:#333; border:1px solid #ccc; border-radius:2px;" onclick="moveVar(-1, ${index})" ${index===0?'disabled':''}>▲</button><button type="button" style="padding:1px 4px; font-size:8px; cursor:pointer; background:#f0f0f0; color:#333; border:1px solid #ccc; border-radius:2px;" onclick="moveVar(1, ${index})" ${index===pendingActiveVars.length-1?'disabled':''}>▼</button></div><span class="var-key">🔑 ${escapeHtml(key)}${badge}</span><input class="var-label-input" value="${escapeHtml(def.label)}" oninput="if(pendingVarDefs['${key}'])pendingVarDefs['${key}'].label=this.value" placeholder="Label Tampilan"><input class="var-hedonik-input" value="${escapeHtml(def.hedonik)}" oninput="if(pendingVarDefs['${key}'])pendingVarDefs['${key}'].hedonik=this.value" placeholder="Hedonik Tampilan"><button type="button" onclick="removeVarItem('${key}')" style="background:#d93025; color:white; border:none; border-radius:3px; padding:3px 6px;">✕</button></div>`;});list.innerHTML=html;}
 function moveVar(direction,index){if(direction===-1&&index>0){const temp=pendingActiveVars[index];pendingActiveVars[index]=pendingActiveVars[index-1];pendingActiveVars[index-1]=temp;renderVarList();}else if(direction===1&&index<pendingActiveVars.length-1){const temp=pendingActiveVars[index];pendingActiveVars[index]=pendingActiveVars[index+1];pendingActiveVars[index+1]=temp;renderVarList();}}
 async function removeVarItem(key){if(pendingActiveVars.length<=1){await customAlert('Minimal harus tersisa 1 variabel!');return;}pendingActiveVars=pendingActiveVars.filter(k=>k!==key);delete pendingVarDefs[key];renderVarList();}
 async function addVariable(){const key=document.getElementById('newVarKey').value.trim().toLowerCase().replace(/\s+/g,'_').replace(/[^a-z0-9_]/g,'');const label=document.getElementById('newVarLabel').value.trim();if(!key||!label){await customAlert('Key dan Label harus diisi!');return;}if(pendingActiveVars.includes(key)){await customAlert('Key sudah ada!');return;}pendingActiveVars.push(key);pendingVarDefs[key]={label:label,hedonik:`${getActiveScale().prefix} ${label.toUpperCase()}`};document.getElementById('newVarKey').value='';document.getElementById('newVarLabel').value='';renderVarList();}
 async function resetVariables(){if(!(await customConfirm('Kembalikan ke urutan dan variabel awal?')))return;pendingVarDefs=JSON.parse(JSON.stringify(defaultVariableDefs));pendingActiveVars=AppConfig.testMode===TestMode.HEDONIK?['penampilan','warna','aroma','tekstur','rasa','aftertaste','overall','recommended','purchase_intent']:['penampilan','warna','aroma','tekstur','rasa','aftertaste','overall'];renderVarList();}
-async function applyVariables(){if(!pendingActiveVars||pendingActiveVars.length===0){await customAlert('Minimal 1 variabel!');return;}saveState();variableDefs=JSON.parse(JSON.stringify(pendingVarDefs));activeVariables=[...pendingActiveVars];const newCols=generateColumns();const newRows=dataRows.map(oldRow=>{const newRow={};newCols.forEach(col=>{newRow[col]=oldRow[col]!==undefined?oldRow[col]:'';});return newRow;});dataColumns=newCols;dataRows=newRows;editMode=false;activeCell={row:0,col:0};selStart=null;selEnd=null;initTable();closeVariableManager(true);updateStatus(`✅ ${activeVariables.length} atribut diperbarui`);}
+async function applyVariables(){if(!pendingActiveVars||pendingActiveVars.length===0){await customAlert('Minimal 1 variabel!');return;}for(const key of pendingActiveVars){const def=pendingVarDefs[key];if(!def||!String(def.label||'').trim()||!String(def.hedonik||'').trim()){await customAlert(`Label dan nama kolom untuk variabel "${key}" tidak boleh kosong!`);return;}}saveState();const oldColByNewCol={};for(let s=1;s<=numSamples;s++){const sf=s===1?'':s;pendingActiveVars.forEach(key=>{const oldCol=(variableDefs[key]?.hedonik||key)+sf;const newCol=(pendingVarDefs[key]?.hedonik||key)+sf;oldColByNewCol[newCol]=oldCol;});}variableDefs=JSON.parse(JSON.stringify(pendingVarDefs));activeVariables=[...pendingActiveVars];const newCols=generateColumns();const newRows=dataRows.map(oldRow=>{const newRow={};newCols.forEach(col=>{const mappedOld=oldColByNewCol[col];if(mappedOld&&oldRow[mappedOld]!==undefined){newRow[col]=oldRow[mappedOld];}else if(oldRow[col]!==undefined){newRow[col]=oldRow[col];}else{newRow[col]='';}});return newRow;});dataColumns=newCols;dataRows=newRows;editMode=false;activeCell={row:0,col:0};selStart=null;selEnd=null;initTable();clearOutput();closeVariableManager(true);updateStatus(`✅ ${activeVariables.length} atribut diperbarui`);}
 // ==================== UI ====================
 function getActivePK() { return activeVariables; }
 function getActivePL() { return activeVariables.map(v => variableDefs[v]?.hedonik || v); }
@@ -1909,7 +2029,7 @@ async function loadSample5(force = false) { if (!force && !(await confirmLoadSam
 function addRow() { saveState(); const nr = {}; dataColumns.forEach(c => nr[c] = ''); dataRows.push(nr); initTable(); updateStatus(`Baris ditambah (${dataRows.length})`); }
 function deleteRow() { if (dataRows.length === 0) return; saveState(); let r1 = activeCell.row; let r2 = activeCell.row; if (selStart && selEnd) { r1 = Math.min(selStart.row, selEnd.row); r2 = Math.max(selStart.row, selEnd.row); } dataRows.splice(r1, r2 - r1 + 1); if (activeCell.row >= dataRows.length) { activeCell.row = Math.max(0, dataRows.length - 1); } selStart = null; selEnd = null; initTable(); updateStatus(`Baris dihapus. Sisa panelis: ${dataRows.length}`); }
 async function clearAllData() { if (await customConfirm('⚠️ Hapus SEMUA data panelis di tabel?')) { saveState(); dataRows = []; editMode = false; activeCell = { row: 0, col: 0 }; selStart = null; selEnd = null; initTable(); localStorage.removeItem('webspss_backup'); showToast('🗑️ Seluruh data tabel berhasil dibersihkan.', 'info'); } }
-function calculatePreferenceRanking() { const k = numSamples; const scores = new Array(k).fill(0); let validRows = 0; dataRows.forEach(row => { const pref = (row['PREFERENSI']||'').trim(); if (!pref) return; const tokens = pref.split(/[;,>]/).map(t => t.trim().toUpperCase().replace(/^KODE\s+/i, '')).filter(t => t); if (tokens.length === 0) return; validRows++; let usedIndices = new Set(); tokens.forEach((token, rankIdx) => { if (rankIdx >= k) return; let idx = sampleNames.findIndex(sn => sn.toUpperCase() === token || sn.toUpperCase().replace(/^KODE\s+/i, '') === token); if (idx === -1) { const colLetterIdx = sampleNames.findIndex((_, i) => getColLetter(i) === token); if (colLetterIdx !== -1) idx = colLetterIdx; else if (token.length === 1 && token >= 'A' && token <= 'Z') idx = token.charCodeAt(0) - 65; } if (idx >= 0 && idx < k && !usedIndices.has(idx)) { scores[idx] += (k - rankIdx); usedIndices.add(idx); } }); }); const totalScore = scores.reduce((a, b) => a + b, 0); const ranking = sampleNames.map((name,i) => { const score = scores[i]; const average = validRows > 0 ? score / validRows : 0; const percentage = totalScore > 0 ? (score / totalScore) * 100 : 0; return {name, score, count: score, average, percentage}; }); ranking.sort((a,b) => b.score - a.score); let curRank = 1; for (let i = 0; i < ranking.length; i++) { if (i > 0 && ranking[i].score < ranking[i - 1].score) { curRank = i + 1; } ranking[i].rank = curRank; } const isTie = ranking.length >= 2 && ranking[0].score === ranking[1].score && ranking[0].score > 0; return {ranking, total: validRows, isTie}; }
+function calculatePreferenceRanking() { const k = numSamples; const scores = new Array(k).fill(0); let validRows = 0; dataRows.forEach(row => { const pref = (row['PREFERENSI']||'').trim(); if (!pref) return; const tokens = pref.split(/[;,>]/).map(t => t.trim().toUpperCase().replace(/^KODE\s+/i, '')).filter(t => t); if (tokens.length === 0) return; validRows++; let usedIndices = new Set(); tokens.forEach((token, rankIdx) => { if (rankIdx >= k) return; let idx = sampleNames.findIndex(sn => sn.toUpperCase() === token || sn.toUpperCase().replace(/^KODE\s+/i, '') === token); if (idx === -1) { const colLetterIdx = sampleNames.findIndex((_, i) => getColLetter(i) === token); if (colLetterIdx !== -1) idx = colLetterIdx; else if (token.length === 1 && token >= 'A' && token <= 'Z') idx = token.charCodeAt(0) - 65; } if (idx >= 0 && idx < k && !usedIndices.has(idx)) { scores[idx] += (k - rankIdx); usedIndices.add(idx); } }); }); const totalScore = scores.reduce((a, b) => a + b, 0); const ranking = sampleNames.map((name,i) => { const score = scores[i]; const average = validRows > 0 ? score / validRows : 0; const percentage = totalScore > 0 ? (score / totalScore) * 100 : 0; return {name, idx: i, score, count: score, average, percentage}; }); ranking.sort((a,b) => b.score - a.score); let curRank = 1; for (let i = 0; i < ranking.length; i++) { if (i > 0 && ranking[i].score < ranking[i - 1].score) { curRank = i + 1; } ranking[i].rank = curRank; } const isTie = ranking.length >= 2 && ranking[0].score === ranking[1].score && ranking[0].score > 0; return {ranking, total: validRows, isTie}; }
 function getRankBadge(rank) { if (rank===1) return '<span class="rank-badge rank-1-badge">🥇 1</span>'; if (rank===2) return '<span class="rank-badge rank-2-badge">🥈 2</span>'; return `<span class="rank-badge">${rank}</span>`; }
 function getRankClass(rank) { if (rank===1) return 'rank-1'; if (rank===2) return 'rank-2'; return ''; }
 function addOutputSection(title, content, isGold=false) { const od = document.getElementById('outputContent'); const s = document.createElement('div'); s.className = 'output-section'; s.innerHTML = `<div class="output-section-title${isGold?' gold':''}">${isGold?'🏅 ':''}${title}</div><div style="padding:10px;">${content}</div>`; od.appendChild(s); od.scrollTop = od.scrollHeight; }
@@ -1941,6 +2061,7 @@ async function downloadPDF() {
     const autoRun = await customConfirm('💡 Data belum dianalisis secara lengkap.\nJalankan analisis statistik otomatis sekarang agar laporan PDF terisi lengkap?');
     if (autoRun) {
       await runAnalysisWithAssumptionCheck(false);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     }
   }
   const fileName = await promptExportFileName('report_pdf');
@@ -1978,8 +2099,6 @@ async function downloadPDF() {
   const outputHTML = outputDiv.innerHTML; 
   const summaryHTML = document.getElementById('summaryPanel').style.display !== 'none' ? summaryDiv.innerHTML : '';
   const modeLabel = getModeLabel(); 
-  const pdfWindow = window.open('','_blank','width=1000,height=800'); 
-  if (!pdfWindow) { await customAlert('Popup diblokir!'); return; } 
   
   const style = `
     @page { margin: 15mm 15mm 20mm 15mm; }
@@ -2013,7 +2132,8 @@ async function downloadPDF() {
   `;
   
   const timestamp = new Date().toLocaleString();
-  pdfWindow.document.write(`<!DOCTYPE html><html><head><title>${fileName.replace(/\.pdf$/i, '')}</title><style>${style}</style></head><body>
+  const safeTitle = escapeHtml(fileName.replace(/\.pdf$/i, ''));
+  printHtmlViaIframe(`<!DOCTYPE html><html><head><title>${safeTitle}</title><style>${style}</style></head><body>
   <div class="print-footer">Dicetak dari WebSPSS v3.2 pada ${timestamp}</div>
   <table>
     <thead><tr><td><div style="height: 10px;"></div></td></tr></thead>
@@ -2027,21 +2147,21 @@ async function downloadPDF() {
     </tbody>
     <tfoot><tr><td><div style="height: 30px;"></div></td></tr></tfoot>
   </table>
-  <script>window.onload=function(){setTimeout(function(){window.print();setTimeout(function(){window.close();},500);},800);}<\/script></body></html>`); 
-  pdfWindow.document.close(); 
+  </body></html>`);
 }
 async function downloadCSV() {
     const fileName = await promptExportFileName('csv');
     if (!fileName) return;
+    const csvEscape = (val) => {
+        const s = (val !== undefined && val !== null) ? String(val) : '';
+        return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
     let csv = '\uFEFF';
-    csv += `=== MODE: ${getModeLabel().toUpperCase()} ===\n=== DATA ===\n` + dataColumns.join(',') + '\n';
+    csv += `=== MODE: ${getModeLabel().toUpperCase()} ===\n=== DATA ===\n` + dataColumns.map(csvEscape).join(',') + '\n';
     dataRows.forEach(row => {
-        csv += dataColumns.map(c => {
-            const v = row[c] !== undefined ? row[c] : '';
-            return String(v).includes(',') ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-        }).join(',') + '\n';
+        csv += dataColumns.map(c => csvEscape(row[c])).join(',') + '\n';
     });
-    const blob = new Blob([csv], {type:'text/csv'});
+    const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2052,26 +2172,33 @@ async function downloadCSV() {
 
 
 function populateConclusionWorksheet(ws) {
-    const isHedonik = AppConfig.testMode === TestMode.HEDONIK;
+    const activeMode = lastAnalysisResults?.analysisMode || AppConfig.testMode;
+    const isHedonik = activeMode === TestMode.HEDONIK;
+    const scale = AppConfig.scales[activeMode] || getActiveScale();
     const n = dataRows.length;
-    const k = numSamples;
-    const pk = activeVariables;
-    const sl = getActiveSL();
+    const k = lastAnalysisResults?.numSamples || numSamples;
+    const activeSampleNames = lastAnalysisResults?.sampleNames || sampleNames;
+    const pk = lastAnalysisResults?.activeVariables || activeVariables;
+    const vDefs = lastAnalysisResults?.variableDefs || variableDefs;
+    const sl = pk.map(v => vDefs[v]?.label || v);
     
     const ar = lastAnalysisResults?.anovaResults || {};
     const fr = lastAnalysisResults?.friedResults || {};
-    const useFriedmanFallback = Object.values(lastAnalysisResults?.normalityResults || {}).flat().some(x => !x.isNormal) || Object.values(lastAnalysisResults?.leveneResults || {}).some(x => !x.isHomogeneous);
+    const useFriedmanFallback = lastAnalysisResults?.useFriedmanFallback ?? (Object.values(lastAnalysisResults?.normalityResults || {}).flat().some(x => !x.isNormal) || Object.values(lastAnalysisResults?.leveneResults || {}).some(x => !x.isHomogeneous));
+    const isAttrSig = (attr) => useFriedmanFallback ? (fr[attr]?.isSig ?? ar[attr]?.sig ?? false) : (ar[attr]?.sig ?? false);
 
-    let sigAttrs = Object.entries(ar).filter(([, v]) => v.sig).map(([k]) => k);
-    let nonSigAttrs = Object.entries(ar).filter(([, v]) => !v.sig).map(([k]) => k);
+    let sigAttrs = Object.keys(ar).filter(attr => isAttrSig(attr));
+    let nonSigAttrs = Object.keys(ar).filter(attr => !isAttrSig(attr));
 
     const { ranking: prefRanking } = calculatePreferenceRanking();
     const winner = prefRanking[0];
     const second = prefRanking.length > 1 ? prefRanking[1] : null;
-    const winnerName = winner ? winner.name : "Tidak ada pemenang dominan";
+    const hasPrefData = prefRanking.length > 0 && prefRanking[0].score > 0;
+    const winnerName = (hasPrefData && winner) ? winner.name : "Tidak ada pemenang dominan";
     const sigAttrNames = sigAttrs.length > 0 ? sigAttrs.join(', ') : 'Tidak ada';
     const isTwoSamples = k === 2;
-    const isTie5050 = isTwoSamples && prefRanking.length >= 2 && (prefRanking[0].score === prefRanking[1].score || Math.abs(prefRanking[0].percentage - prefRanking[1].percentage) < 0.05);
+    const isTie5050 = isTwoSamples && hasPrefData && prefRanking.length >= 2 && (prefRanking[0].score === prefRanking[1].score || Math.abs(prefRanking[0].percentage - prefRanking[1].percentage) < 0.05);
+    const targetEval = evaluateTargetFromResults(ar);
 
     const writeHeader = (title) => {
         const r = ws.addRow([title]);
@@ -2086,29 +2213,30 @@ function populateConclusionWorksheet(ws) {
         r.getCell(1).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
         r.getCell(2).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
     };
-
-    const writePoint = (point) => {
-        const r = ws.addRow(['', point]);
-        r.getCell(2).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
-        ws.mergeCells(`B${ws.rowCount}:D${ws.rowCount}`); // Just spread it a bit if possible, or just B
-    };
     
     // --- 0. Ringkasan Eksekutif ---
     writeHeader('📌 Ringkasan Eksekutif');
-    writeItem('Overview', `Uji ini melibatkan ${n} panelis untuk mengevaluasi ${k} sampel (${sampleNames.join(', ')}). Secara keseluruhan, pengujian ini bertujuan untuk melihat apakah terdapat perbedaan kualitas yang nyata antar sampel atau justru semuanya terasa serupa bagi panelis.`);
+    writeItem('Overview', `Uji ini melibatkan ${n} panelis untuk mengevaluasi ${k} sampel (${activeSampleNames.join(', ')}). Secara keseluruhan, pengujian ini bertujuan untuk melihat apakah terdapat perbedaan kualitas yang nyata antar sampel atau justru semuanya terasa serupa bagi panelis.`);
     if (sigAttrs.length > 0) {
         writeItem('Signifikansi Data', `Hasilnya, dari ${pk.length} atribut yang diuji, terdapat ${sigAttrs.length} atribut yang berhasil dibedakan secara nyata oleh panelis (Signifikan). Ini berarti formulasi Anda berhasil menciptakan karakter produk yang khas pada atribut: ${sigAttrs.join(', ')}.`);
     } else {
         writeItem('Signifikansi Data', `Hasilnya, dari ${pk.length} atribut yang diuji, tidak ada satu pun atribut yang berbeda secara nyata di mata panelis. Semua sampel terasa identik atau setara secara statistik.`);
     }
+    if (targetEval.total > 0) {
+        writeItem('Pencapaian Target (Benchmark)', `${targetEval.passCount} dari ${targetEval.total} target atribut (${((targetEval.passCount/targetEval.total)*100).toFixed(0)}%) sukses dipenuhi (${targetConfig.rawInput}). ${targetEval.passCount === targetEval.total ? 'Seluruh target pembanding berhasil dipenuhi.' : 'Masih ada gap kualitas terhadap spesifikasi target.'}`);
+    }
     if (useFriedmanFallback) {
-        writeItem('⚠️ Info Teknis', `Karena sebaran data kurang normal/homogen, sistem otomatis menggunakan uji Non-Parametrik (Friedman) agar keputusan bisnis tetap akurat dan tidak menyesatkan.`);
+        writeItem('⚠️ Info Teknis', `Karena sebaran data kurang normal/homogen, sistem otomatis menggunakan uji Non-Parametrik (Friedman) sebagai acuan signifikansi utama agar keputusan bisnis tetap akurat dan tidak menyesatkan.`);
     }
     ws.addRow([]);
 
     // --- 1. Kesimpulan Cepat ---
     writeHeader('### 1. Kesimpulan Cepat');
-    if (isTie5050) {
+    if (!hasPrefData) {
+        writeItem('Kesimpulan', sigAttrs.length > 0 ?
+            `Panelis berhasil membedakan kualitas antar sampel secara nyata pada atribut ${sigAttrNames}. Namun data preferensi panelis belum diisi pada kolom PREFERENSI sehingga peringkat preferensi keseluruhan belum dapat ditentukan.` :
+            `Panelis menganggap semua sampel yang diuji terasa setara secara statistik karena tidak ada atribut yang berbeda nyata, dan data preferensi panelis pada kolom PREFERENSI belum diisi.`);
+    } else if (isTie5050) {
         writeItem('Kesimpulan', sigAttrs.length > 0 ? 
             `Panelis berhasil membedakan kualitas antar sampel secara nyata pada atribut ${sigAttrNames}. Namun secara preferensi keseluruhan, kedua sampel (${prefRanking[0].name} dan ${prefRanking[1].name}) memperoleh hasil yang berimbang sempurna (50% : 50%) tanpa ada sampel yang lebih unggul.` : 
             `Panelis menganggap kedua sampel yang diuji terasa setara secara statistik karena tidak ada atribut yang berbeda nyata, dan secara preferensi keseluruhan kedua sampel (${prefRanking[0].name} dan ${prefRanking[1].name}) juga berimbang sempurna (50% : 50%) tanpa ada sampel yang lebih unggul.`);
@@ -2128,12 +2256,18 @@ function populateConclusionWorksheet(ws) {
     // --- 2. Penjelasan Detail ---
     writeHeader('### 2. Penjelasan Detail');
     if (sigAttrs.length > 0) {
-        writeItem('Keunggulan Mutlak', `Pada atribut ${sigAttrNames}, perbedaan profil sensoris antar sampel terasa nyata. ${winnerName} (atau sampel unggulan lainnya di tiap atribut) mencatatkan skor rata-rata yang ${isTwoSamples ? 'lebih tinggi' : 'paling unggul'} pada aspek ini.`);
+        if (isTie5050 || !hasPrefData) {
+            writeItem('Keunggulan Profil', `Pada atribut ${sigAttrNames}, perbedaan profil sensoris antar sampel terasa nyata. Sampel unggulan di tiap atribut mencatatkan skor rata-rata yang ${isTwoSamples ? 'lebih tinggi' : 'paling unggul'} pada aspek ini.`);
+        } else {
+            writeItem('Keunggulan Profil', `Pada atribut ${sigAttrNames}, perbedaan profil sensoris antar sampel terasa nyata. ${winnerName} (atau sampel unggulan lainnya di tiap atribut) mencatatkan skor rata-rata yang ${isTwoSamples ? 'lebih tinggi' : 'paling unggul'} pada aspek ini.`);
+        }
     }
     if (nonSigAttrs.length > 0) {
         writeItem('Kemiripan Atribut', `Pada atribut ${nonSigAttrs.join(', ')}, panelis menganggap semua sampel terasa serupa atau sulit dibedakan. Formulasi antar sampel tidak menghasilkan gap kualitas yang mencolok pada aspek ini.`);
     }
-    if (isTie5050) {
+    if (!hasPrefData) {
+        writeItem('Preferensi Panelis', `Data preferensi panelis pada kolom PREFERENSI masih kosong (total 0 poin), sehingga peringkat pilihan panelis belum tersedia.`);
+    } else if (isTie5050) {
         writeItem('Hasil Preferensi (Seimbang 50:50)', `Berdasarkan metode pembobotan Borda Count, kedua sampel (${prefRanking[0].name} dan ${prefRanking[1].name}) memperoleh persentase preferensi yang berimbang sempurna (masing-masing 50.0% atau ${prefRanking[0].score} poin). Responden panelis terbagi secara merata dalam menentukan pilihannya sehingga tidak ada sampel yang lebih unggul secara dominan.`);
     } else if (winner) {
         if (isTwoSamples) {
@@ -2154,6 +2288,9 @@ function populateConclusionWorksheet(ws) {
     writeHeader('### 3. Bukti Statistik');
     if (sigAttrs.length > 0) {
         let statsStr = sigAttrs.map(attr => {
+            if (useFriedmanFallback && fr[attr]) {
+                return `${attr} (Friedman χ² = ${fr[attr].chi2.toFixed(3)}, p < 0.05)`;
+            }
             const pVal = ar[attr]?.pValue;
             return `${attr} (p = ${pVal !== undefined ? pVal.toFixed(4) : 'N/A'})`;
         }).join(', ');
@@ -2171,6 +2308,9 @@ function populateConclusionWorksheet(ws) {
     }
     if (nonSigAttrs.length > 0) {
         let statsStr = nonSigAttrs.map(attr => {
+            if (useFriedmanFallback && fr[attr]) {
+                return `${attr} (Friedman χ² = ${fr[attr].chi2.toFixed(3)}, p ≥ 0.05)`;
+            }
             const pVal = ar[attr]?.pValue;
             return `${attr} (p = ${pVal !== undefined ? pVal.toFixed(4) : 'N/A'})`;
         }).join(', ');
@@ -2180,7 +2320,9 @@ function populateConclusionWorksheet(ws) {
 
     // --- 4. Implikasi & Rekomendasi Langkah ---
     writeHeader('### 4. Implikasi & Rekomendasi Langkah');
-    if (isTie5050) {
+    if (!hasPrefData) {
+        writeItem('Kelengkapan Data Preferensi', `Data preferensi panelis (PREFERENSI) belum diisi. Lengkapi data ranking preferensi panelis atau gunakan hasil profil rata-rata atribut sebagai dasar keputusan produksi.`);
+    } else if (isTie5050) {
         writeItem('Tindak Lanjut Produksi (Preferensi Seimbang)', `Karena preferensi panelis berimbang sempurna (50% : 50%) antara ${prefRanking[0].name} dan ${prefRanking[1].name}, kedua formulasi terbukti memiliki daya tarik yang sama kuat tanpa ada yang lebih unggul. Keputusan pemilihan formula untuk dilanjutkan ke produksi massal (scale-up) dapat difokuskan pada pertimbangan efisiensi biaya pokok produksi (COGS), kemudahan proses pengolahan, atau stabilitas pasokan bahan baku di pabrik.`);
         writeItem('Fleksibilitas Formulasi Cadangan', `Kedua formula (${prefRanking[0].name} dan ${prefRanking[1].name}) dapat saling melengkapi sebagai alternatif substitusi yang aman tanpa mengorbankan kepuasan konsumen.`);
     } else if (winner) {
@@ -2207,14 +2349,19 @@ function populateConclusionWorksheet(ws) {
             const attrIndex = sl.indexOf(attr);
             const pKey = pk[attrIndex];
             let maxMean = -1, minMean = 999, maxSample = '';
+            const sampleMeansArr = ar[attr]?.sampleMeans || [];
             for (let s = 1; s <= k; s++) {
-                const data = getSampleData(s).map(x => x[pKey]).filter(v => v>0);
-                const m = mean(data);
-                if (m > maxMean) { maxMean = m; maxSample = sampleNames[s-1]; }
+                let m = 0;
+                if (sampleMeansArr[s - 1] !== undefined) {
+                    m = sampleMeansArr[s - 1];
+                } else if (pKey) {
+                    const data = getSampleData(s).map(x => x[pKey]).filter(v => v > 0);
+                    m = mean(data);
+                }
+                if (m > maxMean) { maxMean = m; maxSample = activeSampleNames[s - 1]; }
                 if (m < minMean) { minMean = m; }
             }
-            let isHedonikMakna = AppConfig.testMode === TestMode.HEDONIK;
-            let makna = `Terdapat perbedaan persepsi yang terukur pada profil ${attr.toLowerCase()} antar sampel. Sampel ${maxSample} mencatat ${isHedonikMakna ? 'tingkat kesukaan' : 'intensitas'} ${isTwoSamples ? 'lebih tinggi' : 'tertinggi'} dengan skor rata-rata ${maxMean.toFixed(2)}. `;
+            let makna = `Terdapat perbedaan persepsi yang terukur pada profil ${attr.toLowerCase()} antar sampel. Sampel ${maxSample} mencatat ${isHedonik ? 'tingkat kesukaan' : 'intensitas'} ${isTwoSamples ? 'lebih tinggi' : 'tertinggi'} dengan skor rata-rata ${maxMean.toFixed(2)}. `;
             
             if (ar[attr]) {
                 const es = calculateEffectSize(ar[attr].ssSample, ar[attr].ssTotal, ar[attr].dfBetween, ar[attr].msError);
@@ -2229,10 +2376,10 @@ function populateConclusionWorksheet(ws) {
 
             const nPercentsData = [];
             for (let s = 1; s <= k; s++) { 
-                const data = getSampleData(s).map(x => x[pKey]).filter(v => v>0);
-                const count = data.filter(v => v >= getActiveScale().threshold).length;
+                const data = pKey ? getSampleData(s).map(x => x[pKey]).filter(v => v>0) : [];
+                const count = data.filter(v => v >= scale.threshold).length;
                 const pct = (data.length>0 ? count/data.length*100 : 0);
-                nPercentsData.push({ name: sampleNames[s-1], pct: pct });
+                nPercentsData.push({ name: activeSampleNames[s-1], pct: pct });
             }
             nPercentsData.sort((a,b) => b.pct - a.pct);
             const topPctGroup = nPercentsData.filter(x => x.pct === nPercentsData[0].pct);
@@ -2282,8 +2429,8 @@ function populateConclusionWorksheet(ws) {
     }
 
     writeItem('🎯 Rekomendasi Strategis dan Implikasi Manajerial', '');
-    let bestSample = { name: winner ? winner.name : sampleNames[0], percentage: winner ? winner.percentage : 0 };
-    let secondSample = { name: second ? second.name : (sampleNames.length > 1 ? sampleNames[1] : ''), percentage: second ? second.percentage : 0 };
+    let bestSample = { name: (hasPrefData && winner) ? winner.name : activeSampleNames[0], percentage: (hasPrefData && winner) ? winner.percentage : 0 };
+    let secondSample = { name: (hasPrefData && second) ? second.name : (activeSampleNames.length > 1 ? activeSampleNames[1] : ''), percentage: (hasPrefData && second) ? second.percentage : 0 };
     
     const attrVariances = pk.map((p, ai) => {
         const values = [];
@@ -2293,12 +2440,14 @@ function populateConclusionWorksheet(ws) {
         }
         const max = values.length>0?Math.max(...values):0;
         const min = values.length>0?Math.min(...values):0;
-        return { label: getActiveSL()[ai], range: max - min };
+        return { label: sl[ai], range: max - min };
     }).sort((a,b) => b.range - a.range);
     
     const mostVariedAttr = attrVariances.length > 0 ? attrVariances[0] : null;
 
-    if (isTie5050) {
+    if (!hasPrefData) {
+        writeItem(`📋 Kelengkapan Data Preferensi`, `Kolom PREFERENSI panelis belum terisi. Lengkapi data peringkat preferensi untuk mendapatkan rekomendasi prioritas produksi berbasis pilihan panelis.`);
+    } else if (isTie5050) {
         writeItem(`⚖️ Keputusan Produksi (Preferensi Seimbang 50:50)`, `Mengingat preferensi panelis berimbang sempurna (50% : 50%) antara ${prefRanking[0].name} dan ${prefRanking[1].name} dengan masing-masing ${prefRanking[0].percentage.toFixed(1)}% (${prefRanking[0].score} poin), kedua formulasi terbukti memiliki penerimaan yang setara di mata konsumen tanpa ada yang lebih unggul. Pemilihan formula untuk produksi massal (scale-up) dapat diputuskan berdasarkan efisiensi biaya pokok produksi (COGS) atau kemudahan pengadaan bahan baku.`);
         writeItem(`🔄 Fleksibilitas Formulasi`, `Kedua formula (${prefRanking[0].name} dan ${prefRanking[1].name}) dapat saling difungsikan sebagai substitusi utama maupun cadangan dengan risiko perubahan penerimaan pasar yang minimal.`);
     } else if (isTwoSamples) {
@@ -2453,15 +2602,20 @@ async function downloadExcel() {
             await customAlert('⚠️ Minimal diperlukan 3 panelis untuk ekspor Excel Lengkap.');
             return;
         }
-        if (lastAnalysisResults && lastAnalysisResults.isQC) {
+        if (numSamples === 1 || (lastAnalysisResults && lastAnalysisResults.isQC)) {
             await customAlert('⚠️ Fitur Excel Utama tidak dirancang untuk mode QC 1 Sampel.');
             return;
         }
         if (!lastAnalysisResults || !lastAnalysisResults.anovaResults) {
             const autoRun = await customConfirm('💡 Data belum dianalisis secara lengkap.\nJalankan analisis statistik otomatis sekarang agar seluruh lembar kerja Excel terisi lengkap?');
-            if (autoRun) {
-                await runAnalysisWithAssumptionCheck(false);
-            }
+            if (!autoRun) return;
+            updateStatus('⏳ Menjalankan analisis...');
+            await runAnalysisWithAssumptionCheck(false);
+            if (!lastAnalysisResults || !lastAnalysisResults.anovaResults) return;
+        }
+        if (lastAnalysisResults.isQC) {
+            await customAlert('⚠️ Fitur Excel Utama tidak dirancang untuk mode QC 1 Sampel.');
+            return;
         }
 
         const fileName = await promptExportFileName('report_excel');
@@ -2472,10 +2626,17 @@ async function downloadExcel() {
         workbook.creator = 'WebSPSS v3.2';
         workbook.created = new Date();
         
-        const modeLabel = getModeLabel();
-        const scale = getActiveScale();
-        const pk = getActivePK();
-        const sl = getActiveSL();
+        const activeMode = lastAnalysisResults.analysisMode || AppConfig.testMode;
+        const modeLabel = activeMode === TestMode.HEDONIK ? 'Hedonik' : 'Deskriptif';
+        const scale = AppConfig.scales[activeMode] || getActiveScale();
+        const activeK = lastAnalysisResults.numSamples || numSamples;
+        const activeSampleNames = lastAnalysisResults.sampleNames || sampleNames;
+        const pk = lastAnalysisResults.activeVariables || getActivePK();
+        const vDefs = lastAnalysisResults.variableDefs || variableDefs;
+        const sl = pk.map(v => vDefs[v]?.label || v);
+        const isGold = !!lastAnalysisResults.isGold;
+        const useFriedmanFallback = lastAnalysisResults.useFriedmanFallback ?? (Object.values(lastAnalysisResults.normalityResults || {}).flat().some(x => !x.isNormal) || Object.values(lastAnalysisResults.leveneResults || {}).some(x => !x.isHomogeneous));
+        const isBalanced = lastAnalysisResults.isBalanced !== undefined ? lastAnalysisResults.isBalanced : true;
         
         // === STYLE DEFINITIONS ===
         const titleStyle = { font: { bold: true, size: 14, color: { argb: 'FF1A3A5C' } }, alignment: { horizontal: 'left', vertical: 'middle' } };
@@ -2503,22 +2664,23 @@ async function downloadExcel() {
             alignment: { horizontal: 'center', vertical: 'middle', wrapText: true },
             border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } }
         };
+        const sigRed = {
+            font: { bold: true, color: { argb: 'FF721C24' } },
+            fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8D7DA' } },
+            alignment: { horizontal: 'center', vertical: 'middle', wrapText: true },
+            border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } }
+        };
         const goldStyle = {
             font: { bold: true, color: { argb: 'FF333333' } },
             fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF9C4' } },
             alignment: { horizontal: 'center', vertical: 'middle', wrapText: true },
             border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } }
         };
-        const narrativeStyle = {
-            font: { size: 10 },
-            alignment: { horizontal: 'left', vertical: 'top', wrapText: true },
-            border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } }
-        };
 
         // ========== 1. DATA MENTAH ==========
         const ws1 = workbook.addWorksheet('1. Data Mentah');
         ws1.addRow([`DATA MENTAH — UJI ${modeLabel.toUpperCase()}`]).font = titleStyle.font;
-        ws1.mergeCells('A1:' + getColLetter(dataColumns.length - 1) + '1');
+        ws1.mergeCells('A1:' + getColLetter(Math.max(0, dataColumns.length - 1)) + '1');
         ws1.addRow([]);
         ws1.addRow(dataColumns);
         ws1.getRow(3).eachCell(cell => Object.assign(cell, headerStyle));
@@ -2533,13 +2695,23 @@ async function downloadExcel() {
         ws2.addRow([`INFORMASI DATA — UJI ${modeLabel.toUpperCase()}`]).font = titleStyle.font;
         ws2.mergeCells('A1:B1');
         ws2.addRow([]);
+        let modelLabel = 'One-Way ANOVA (Lengkap)';
+        if (isGold) {
+            if (useFriedmanFallback) {
+                modelLabel = 'One-Way ANOVA + Non-Parametrik Friedman (Auto-Fallback Profesional)';
+            } else if (!isBalanced) {
+                modelLabel = 'One-Way ANOVA (Fallback Data Tidak Seimbang - Profesional)';
+            } else {
+                modelLabel = 'Two-Way ANOVA RCBD (Profesional)';
+            }
+        }
         const infoData = [
             ['Tanggal Analisis', new Date().toLocaleString('id-ID')],
             ['Mode Uji', modeLabel],
-            ['Model Statistik', lastAnalysisResults?.isGold ? 'Two-Way ANOVA RCBD (Profesional)' : 'One-Way ANOVA (Lengkap)'],
+            ['Model Statistik', modelLabel],
             ['Jumlah Panelis (n)', dataRows.length],
-            ['Jumlah Sampel (k)', numSamples],
-            ['Nama Sampel', sampleNames.join(', ')],
+            ['Jumlah Sampel (k)', activeK],
+            ['Nama Sampel', activeSampleNames.join(', ')],
             ['Jumlah Atribut Aktif', pk.length],
             ['Daftar Atribut', sl.join(', ')],
             ['Skala', `${scale.label} ${scale.points}-poin`],
@@ -2563,12 +2735,14 @@ async function downloadExcel() {
         ws3.addRow(['Atribut', 'Sampel', 'N', 'Mean', 'Std Dev', 'Std Error', '95% CI Lower', '95% CI Upper', 'Min', 'Max']);
         ws3.getRow(3).eachCell(cell => Object.assign(cell, headerStyle));
         pk.forEach((p, pi) => {
-            for (let s = 1; s <= numSamples; s++) {
+            for (let s = 1; s <= activeK; s++) {
                 const data = getSampleData(s).map(x => x[p]).filter(v => v > 0);
-                const nn = data.length, m = mean(data), sd = stdDev(data), se = sd / Math.sqrt(nn);
-                const tVal = getTCritical(nn - 1, 0.05), ci = tVal * se;
+                const nn = data.length, m = mean(data), sd = stdDev(data);
+                const se = nn > 0 ? sd / Math.sqrt(nn) : 0;
+                const tVal = nn > 1 ? getTCritical(nn - 1, 0.05) : 0;
+                const ci = tVal * se;
                 const row = ws3.addRow([
-                    sl[pi], sampleNames[s - 1], nn,
+                    sl[pi], activeSampleNames[s - 1], nn,
                     +m.toFixed(3), +sd.toFixed(3), +se.toFixed(3),
                     +(m - ci).toFixed(3), +(m + ci).toFixed(3),
                     data.length > 0 ? Math.min(...data) : '-',
@@ -2578,8 +2752,41 @@ async function downloadExcel() {
             }
         });
         ws3.columns.forEach(col => { col.width = 14; });
-        
 
+        // ========== 3b. NORMALITAS & HOMOGENITAS (Mode Profesional) ==========
+        if (isGold) {
+            const ws3b = workbook.addWorksheet('3b. Normalitas & Homogenitas');
+            ws3b.addRow(['UJI ASUMSI PARAMETRIK (SHAPIRO-WILK & LEVENE)']).font = titleStyle.font;
+            ws3b.mergeCells('A1:F1');
+            ws3b.addRow([]);
+            ws3b.addRow(['UJI NORMALITAS — SHAPIRO-WILK']).font = subtitleStyle.font;
+            ws3b.addRow(['Atribut', 'Sampel', 'n', 'W', 'p-value', 'Normalitas']).eachCell(c => Object.assign(c, headerStyle));
+            const nr = lastAnalysisResults.normalityResults || {};
+            Object.entries(nr).forEach(([attr, list]) => {
+                (list || []).forEach(item => {
+                    const sName = activeSampleNames[(item.sample || 1) - 1] || `Sampel ${item.sample}`;
+                    const validCount = (() => {
+                        const aIdx = sl.indexOf(attr);
+                        const pKey = pk[aIdx];
+                        return pKey ? getSampleData(item.sample).map(x => x[pKey]).filter(v => v > 0).length : dataRows.length;
+                    })();
+                    const row = ws3b.addRow([attr, sName, validCount, +(item.W ?? 0).toFixed(4), +(item.pValue ?? 0).toFixed(4), item.isNormal ? 'Normal' : 'Tidak Normal']);
+                    row.eachCell(c => Object.assign(c, cellStyle));
+                    Object.assign(row.getCell(6), item.isNormal ? sigGreen : sigRed);
+                });
+            });
+            ws3b.addRow([]);
+            ws3b.addRow(['UJI HOMOGENITAS — LEVENE']).font = subtitleStyle.font;
+            ws3b.addRow(['Atribut', 'F', 'df1', 'df2', 'Sig.', 'Homogenitas']).eachCell(c => Object.assign(c, headerStyle));
+            const lr = lastAnalysisResults.leveneResults || {};
+            Object.entries(lr).forEach(([attr, lv]) => {
+                const row = ws3b.addRow([attr, +(lv.F ?? 0).toFixed(3), lv.df1 ?? 0, lv.df2 ?? 0, lv.isHomogeneous ? '>0.05' : '<0.05', lv.isHomogeneous ? 'Homogen' : 'Tidak Homogen']);
+                row.eachCell(c => Object.assign(c, cellStyle));
+                Object.assign(row.getCell(5), lv.isHomogeneous ? sigGreen : sigRed);
+                Object.assign(row.getCell(6), lv.isHomogeneous ? sigGreen : sigRed);
+            });
+            ws3b.columns.forEach(col => { col.width = 18; });
+        }
 
         // ========== 4. ANOVA ==========
         const ws4 = workbook.addWorksheet('4. ANOVA');
@@ -2597,11 +2804,10 @@ async function downloadExcel() {
                 const pVal = result.pValue ?? NaN;
                 const pStr = isNaN(pVal) ? 'N/A' : pVal.toFixed(4);
                 const sigStr = isNaN(pVal) ? 'N/A' : (result.sig ? `p = ${pVal.toFixed(4)} < 0.05` : `p = ${pVal.toFixed(4)} ≥ 0.05`);
-                const conclusion = result.sig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan';
+                const conclusion = (result.sig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan') + (useFriedmanFallback ? ' (Friedman acuan)' : '');
                 
                 const startRow = ws4.rowCount + 1;
                 
-                // Row 1
                 const r1 = ws4.addRow([
                     attr,
                     isTwoWay ? 'Sampel' : 'Between',
@@ -2621,7 +2827,7 @@ async function downloadExcel() {
                         'Panelis',
                         +(result.ssPanelis || 0).toFixed(3),
                         result.dfPanelis,
-                        +(result.msPanelis || 0).toFixed(3),
+                        +(result.dfPanelis > 0 ? ((result.ssPanelis || 0) / result.dfPanelis) : 0).toFixed(3),
                         '', '', '', ''
                     ]);
                     r2.eachCell(cell => Object.assign(cell, cellStyle));
@@ -2662,7 +2868,6 @@ async function downloadExcel() {
                     r3.eachCell(cell => Object.assign(cell, cellStyle));
                 }
 
-                // Merge cells for Atribut and Kesimpulan
                 ws4.mergeCells(`A${startRow}:A${startRow + numRows - 1}`);
                 ws4.getCell(`A${startRow}`).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
                 ws4.getCell(`A${startRow}`).font = { bold: true, size: 10 };
@@ -2670,15 +2875,12 @@ async function downloadExcel() {
                 ws4.mergeCells(`I${startRow}:I${startRow + numRows - 1}`);
                 ws4.getCell(`I${startRow}`).font = { bold: true, size: 10 };
                 
-                // Color application
                 const sigColorStyle = result.sig ? sigGreen : sigYellow;
                 ws4.getCell(`F${startRow}`).font = { bold: true };
                 ws4.getCell(`G${startRow}`).font = { bold: true };
-                // apply for Sig vs alpha and Kesimpulan columns for the merged/first row
                 Object.assign(ws4.getCell(`H${startRow}`), sigColorStyle);
                 Object.assign(ws4.getCell(`I${startRow}`), sigColorStyle);
 
-                // Effect Size row
                 let esText = '';
                 if (typeof calculateEffectSize === 'function' && typeof getFCritical === 'function') {
                     try {
@@ -2702,6 +2904,21 @@ async function downloadExcel() {
         }
         ws4.columns.forEach(col => { col.width = 16; });
 
+        // ========== 4b. MANN-WHITNEY U TEST (Mode Profesional k=2) ==========
+        if (isGold && !useFriedmanFallback && activeK === 2 && lastAnalysisResults.mannWhitneyResults) {
+            const ws4b = workbook.addWorksheet('4b. Mann-Whitney U');
+            ws4b.addRow(['MANN-WHITNEY U TEST (2 Sampel)']).font = titleStyle.font;
+            ws4b.mergeCells('A1:D1');
+            ws4b.addRow([]);
+            ws4b.addRow(['Atribut', 'Mann-Whitney U', 'z', 'Sig.']).eachCell(c => Object.assign(c, headerStyle));
+            Object.entries(lastAnalysisResults.mannWhitneyResults).forEach(([attr, mw]) => {
+                const row = ws4b.addRow([attr, +(mw.U ?? 0).toFixed(1), +(mw.z ?? 0).toFixed(3), mw.isSig ? '<0.05' : '>0.05']);
+                row.eachCell(c => Object.assign(c, cellStyle));
+                Object.assign(row.getCell(4), mw.isSig ? sigGreen : sigYellow);
+            });
+            ws4b.columns.forEach(col => { col.width = 20; });
+        }
+
         // ========== 5. FRIEDMAN TEST ==========
         const ws5 = workbook.addWorksheet('5. Friedman Test');
         ws5.addRow(['FRIEDMAN TEST (Non-Parametrik)']).font = titleStyle.font;
@@ -2713,7 +2930,7 @@ async function downloadExcel() {
             const fr = lastAnalysisResults.friedResults;
             Object.entries(fr).forEach(([attr, result]) => {
                 const sigStr = result.isSig ? '< 0.05' : '≥ 0.05';
-                const conclusion = result.isSig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan';
+                const conclusion = (result.isSig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan') + (useFriedmanFallback ? ' (acuan utama)' : '');
                 const row = ws5.addRow([attr, result.nv || dataRows.length, +result.chi2.toFixed(3), result.df, sigStr, conclusion]);
                 row.eachCell(cell => Object.assign(cell, cellStyle));
                 const sigCell = row.getCell(5), concCell = row.getCell(6);
@@ -2726,8 +2943,8 @@ async function downloadExcel() {
         // ========== 6. DUNCAN POST HOC ==========
         const ws6 = workbook.addWorksheet('6. Duncan Post Hoc');
         ws6.addRow(['DUNCAN MULTIPLE RANGE TEST (Post Hoc)']).font = titleStyle.font;
-        ws6.mergeCells('A1:F1');
         ws6.addRow([]);
+        let maxDuncanCols = 6;
         if (lastAnalysisResults && lastAnalysisResults.anovaResults) {
             const ar = lastAnalysisResults.anovaResults;
             Object.entries(ar).forEach(([attr, result]) => {
@@ -2735,8 +2952,9 @@ async function downloadExcel() {
                 
                 if (result.duncanGroups) {
                     const groups = result.duncanGroups;
-                    const subsets = convertDuncanToSubset(result.sampleMeans, sampleNames, groups);
+                    const subsets = convertDuncanToSubset(result.sampleMeans, activeSampleNames, groups);
                     const numSubsets = subsets.length;
+                    if (numSubsets + 4 > maxDuncanCols) maxDuncanCols = numSubsets + 4;
                     
                     const headerRowArr = ['Nama Produk', 'N', 'Huruf Duncan'];
                     for (let i = 1; i <= numSubsets; i++) {
@@ -2749,14 +2967,14 @@ async function downloadExcel() {
                     headerRow.eachCell(cell => Object.assign(cell, headerStyle));
                     
                     const sortedSamples = result.sampleMeans.map((m, i) => ({
-                        name: sampleNames[i], mean: m, group: groups[i], originalIndex: i
+                        name: activeSampleNames[i], mean: m, group: groups[i], originalIndex: i
                     })).sort((a, b) => b.mean - a.mean);
                     
                     sortedSamples.forEach(sample => {
                         const rowArr = [sample.name, dataRows.length, sample.group];
                         
                         subsets.forEach((subset) => {
-                            const inSubset = subset.some(s => s.name === sample.name);
+                            const inSubset = subset.some(s => s.originalIndex === sample.originalIndex);
                             rowArr.push(inSubset ? +sample.mean.toFixed(2) : '');
                         });
                         
@@ -2782,23 +3000,35 @@ async function downloadExcel() {
                         }
                     });
                     
-                    // Sig row if needed, but in Excel maybe just skip or add if we calculate subset sig.
-                    // For now, leave it similar to UI but without Sig. row for simplicity (or add an empty row).
+                    // Baris Sig. per subset (sesuai UI SPSS)
+                    const sigRowArr = ['Sig.', '', ''];
+                    subsets.forEach((subset) => {
+                        const subsetMeans = subset.map(s => +s.mean.toFixed(2));
+                        const sigVal = computeDuncanSubsetSig(subsetMeans, result.msError, result.n || dataRows.length, result.dfError);
+                        sigRowArr.push(+sigVal.toFixed(3));
+                    });
+                    sigRowArr.push('');
+                    const sigRow = ws6.addRow(sigRowArr);
+                    sigRow.eachCell(cell => Object.assign(cell, { ...cellStyle, font: { bold: true, size: 10 }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8ECF1' } } }));
                 }
                 ws6.addRow([]);
             });
+            ws6.mergeCells('A1:' + getColLetter(maxDuncanCols - 1) + '1');
             ws6.columns.forEach(col => { col.width = 20; });
+        } else {
+            ws6.mergeCells('A1:F1');
         }
 
-        // ========== 7. HEDONIK N% ==========
-        const ws7 = workbook.addWorksheet('7. Hedonik N%');
-        const sheetTitle = AppConfig.testMode === TestMode.HEDONIK ? `HEDONIK N% (Skor ≥ ${scale.threshold} = ${scale.thresholdLabel})` : `INTENSITAS N% (Skor ≥ ${scale.threshold} = ${scale.thresholdLabel})`;
+        // ========== 7. HEDONIK / INTENSITAS N% ==========
+        const ws7Name = activeMode === TestMode.HEDONIK ? '7. Hedonik N%' : '7. Intensitas N%';
+        const ws7 = workbook.addWorksheet(ws7Name);
+        const sheetTitle = activeMode === TestMode.HEDONIK ? `HEDONIK N% (Skor ≥ ${scale.threshold} = ${scale.thresholdLabel})` : `INTENSITAS N% (Skor ≥ ${scale.threshold} = ${scale.thresholdLabel})`;
         ws7.addRow([sheetTitle]).font = titleStyle.font;
-        const extraCols = numSamples === 2 ? 2 : 1;
-        ws7.mergeCells('A1:' + getColLetter(numSamples + extraCols) + '1');
+        const extraCols = activeK === 2 ? 2 : 1;
+        ws7.mergeCells('A1:' + getColLetter(activeK + extraCols) + '1');
         ws7.addRow([]);
-        const hedHeaders = ['Atribut', ...sampleNames];
-        if (numSamples === 2) {
+        const hedHeaders = ['Atribut', ...activeSampleNames];
+        if (activeK === 2) {
             hedHeaders.push('Paired t-test', 'Keterangan');
         } else {
             hedHeaders.push('Signifikansi & Duncan');
@@ -2809,11 +3039,10 @@ async function downloadExcel() {
         const ar = lastAnalysisResults?.anovaResults || {};
         const fr = lastAnalysisResults?.friedResults || {};
         const sr = lastAnalysisResults?.sigResults || {};
-        const useFriedmanFallback = Object.values(lastAnalysisResults?.normalityResults || {}).flat().some(x => !x.isNormal) || Object.values(lastAnalysisResults?.leveneResults || {}).some(x => !x.isHomogeneous);
 
         pk.forEach((p, i) => {
             const rowData = [sl[i]];
-            for (let s = 1; s <= numSamples; s++) {
+            for (let s = 1; s <= activeK; s++) {
                 const d = getSampleData(s).map(x => x[p]).filter(v => v > 0);
                 const c = d.filter(v => v >= scale.threshold).length;
                 const pct = d.length > 0 ? (c / d.length * 100) : 0;
@@ -2821,7 +3050,7 @@ async function downloadExcel() {
             }
             
             let _isSig = false;
-            if (numSamples === 2) {
+            if (activeK === 2) {
                 const sigRes = sr[sl[i]];
                 if (sigRes) {
                     _isSig = sigRes.isSig;
@@ -2840,7 +3069,7 @@ async function downloadExcel() {
                 const sigLabel = isSig ? 'Signifikan (p<0.05)' : 'Tidak Signifikan';
                 let duncanInfo = '';
                 if (aRes && aRes.duncanGroups && isSig) {
-                    duncanInfo = sampleNames.map((sn, idx) => `${getColLetter(idx)}(${aRes.duncanGroups[idx]})`).join(', ');
+                    duncanInfo = activeSampleNames.map((sn, idx) => `${getColLetter(idx)}(${aRes.duncanGroups[idx]})`).join(', ');
                 }
                 rowData.push(`${sigLabel}${duncanInfo ? '\n' + duncanInfo : ''}`);
             }
@@ -2848,7 +3077,7 @@ async function downloadExcel() {
             const row = ws7.addRow(rowData);
             row.eachCell(cell => Object.assign(cell, cellStyle));
             const sigColorStyle = _isSig ? sigGreen : sigYellow;
-            if (numSamples === 2) {
+            if (activeK === 2) {
                 Object.assign(row.getCell(row.actualCellCount), sigColorStyle);
                 Object.assign(row.getCell(row.actualCellCount - 1), sigColorStyle);
             } else {
@@ -2857,101 +3086,225 @@ async function downloadExcel() {
         });
         ws7.columns.forEach(col => { col.width = 20; });
 
-        // ========== 8. CORRELATION SOMERS'D ==========
-        if (AppConfig.testMode === TestMode.HEDONIK) {
-            const sensoryAttrs = getActiveSensoryAttrs();
+        // ========== 8. CORRELATION SOMERS'D & CROSSTAB ==========
+        if (activeMode === TestMode.HEDONIK) {
+            const rowAttrs = getActiveRowAttrsForMatrix();
             const targetAttrs = getActiveTargetAttrs();
-            if (sensoryAttrs.length > 0 && targetAttrs.length > 0) {
-                // 8a. Correlation Overall
+            if (rowAttrs.length > 0 && targetAttrs.length > 0) {
+                // 8a. Correlation Overall (paired per row, termasuk Overall Liking)
                 const ws8a = workbook.addWorksheet('8a. Somers d (Overall)');
                 ws8a.addRow(['TABEL KORELASI SOMERS\'D — SEMUA SAMPEL (Ordinal by Ordinal)']).font = titleStyle.font;
                 ws8a.mergeCells('A1:' + getColLetter(targetAttrs.length + 1) + '1');
                 ws8a.addRow([]);
-                const corrHeaders = ['Atribut Sensoris', ...targetAttrs.map(t => variableDefs[t]?.label || t), 'Kesimpulan'];
+                const corrHeaders = ['Atribut Sensoris', ...targetAttrs.map(t => vDefs[t]?.label || t), 'Kesimpulan'];
                 ws8a.addRow(corrHeaders);
                 ws8a.getRow(3).eachCell(cell => Object.assign(cell, headerStyle));
                 
-                // Kumpulkan data overall
-                const allData = {};
-                [...sensoryAttrs, ...targetAttrs].forEach(key => { allData[key] = []; });
-                for (let s = 1; s <= numSamples; s++) {
+                const pairedOverall = {};
+                rowAttrs.forEach(sensory => {
+                    pairedOverall[sensory] = {};
+                    targetAttrs.forEach(target => {
+                        if (sensory !== target) pairedOverall[sensory][target] = { x: [], y: [] };
+                    });
+                });
+                for (let s = 1; s <= activeK; s++) {
                     const sd = getSampleData(s);
                     sd.forEach(row => {
-                        [...sensoryAttrs, ...targetAttrs].forEach(key => {
-                            const val = row[key] || 0;
-                            if (val > 0) allData[key].push(val);
+                        rowAttrs.forEach(sensory => {
+                            targetAttrs.forEach(target => {
+                                if (sensory !== target) {
+                                    const valS = parseFloat(row[sensory]) || 0;
+                                    const valT = parseFloat(row[target]) || 0;
+                                    if (valS > 0 && valT > 0) {
+                                        pairedOverall[sensory][target].x.push(valS);
+                                        pairedOverall[sensory][target].y.push(valT);
+                                    }
+                                }
+                            });
                         });
                     });
                 }
-                const maxLen = Math.max(...Object.values(allData).map(arr => arr.length), 0);
-                Object.keys(allData).forEach(key => { while (allData[key].length < maxLen) allData[key].push(0); });
                 
-                sensoryAttrs.forEach(sensory => {
-                    const rowData = [variableDefs[sensory]?.label || sensory];
+                rowAttrs.forEach(sensory => {
+                    const labelSensory = vDefs[sensory]?.label || sensory;
+                    const rowData = [labelSensory];
+                    const cellStatus = [];
                     const conclusions = [];
                     targetAttrs.forEach(target => {
                         if (sensory === target) {
                             rowData.push('-');
+                            cellStatus.push('diag');
                         } else {
-                            // --- PERBAIKAN LOGIKA & NAMA FUNGSI DI SINI ---
-                            const corr = somersDFullStats(allData[sensory], allData[target]);
-                            rowData.push(+corr.symmetric.value.toFixed(3));
-                            const absD = Math.abs(corr.symmetric.value);
-                            const strength = absD >= 0.8 ? 'sangat kuat' : (absD >= 0.6 ? 'kuat' : (absD >= 0.4 ? 'sedang' : (absD >= 0.2 ? 'lemah' : 'sangat lemah')));
-                            const sig = corr.symmetric.p <= 0.05 ? 'signifikan' : 'tidak signifikan';
-                            conclusions.push(`${variableDefs[sensory]?.label} terhadap ${variableDefs[target]?.label}: ${strength} dan ${sig}`);
+                            const { x, y } = pairedOverall[sensory][target];
+                            if (x.length >= 3 && y.length >= 3) {
+                                const corr = somersDFullStats(x, y);
+                                const isSig = corr.symmetric.p <= 0.05;
+                                rowData.push(`${corr.symmetric.value.toFixed(2)}\n(p = ${corr.symmetric.p.toFixed(3)})`);
+                                cellStatus.push(isSig ? 'sig' : 'nosig');
+                                const absD = Math.abs(corr.symmetric.value);
+                                const strength = absD >= 0.8 ? 'sangat kuat' : (absD >= 0.6 ? 'kuat' : (absD >= 0.4 ? 'sedang' : (absD >= 0.2 ? 'lemah' : 'sangat lemah')));
+                                const sig = isSig ? 'signifikan' : 'tidak signifikan';
+                                const targetLbl = (vDefs[target]?.label || target).toLowerCase();
+                                if (sensory === 'overall') conclusions.push(`korelasi kesukaan keseluruhan terhadap ${targetLbl} ${strength}, korelasi ${sig}`);
+                                else conclusions.push(`korelasi ${labelSensory.toLowerCase()} terhadap ${targetLbl} ${strength}, korelasi ${sig}`);
+                            } else {
+                                rowData.push('n/a');
+                                cellStatus.push('na');
+                            }
                         }
                     });
-                    rowData.push([...new Set(conclusions)].join('. ') + '.');
+                    const u = [...new Set(conclusions)];
+                    let kesimpulanText = '';
+                    if (u.length === 1) kesimpulanText = u[0].charAt(0).toUpperCase() + u[0].slice(1) + '.';
+                    else if (u.length === 2) kesimpulanText = (u[0].charAt(0).toUpperCase() + u[0].slice(1)) + '. Namun ' + u[1] + '.';
+                    else if (u.length > 2) kesimpulanText = u.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join('. ') + '.';
+                    rowData.push(kesimpulanText || '-');
                     const row = ws8a.addRow(rowData);
                     row.eachCell(cell => Object.assign(cell, cellStyle));
+                    cellStatus.forEach((st, idx) => {
+                        const c = row.getCell(idx + 2);
+                        if (st === 'sig') Object.assign(c, sigGreen);
+                        else if (st === 'nosig') Object.assign(c, sigRed);
+                        else if (st === 'diag') Object.assign(c, { ...cellStyle, font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF000000' } } });
+                    });
+                    row.getCell(rowData.length).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
                 });
-                ws8a.columns.forEach((col, i) => { col.width = i === corrHeaders.length - 1 ? 60 : 18; });
+                ws8a.columns.forEach((col, i) => { col.width = i === corrHeaders.length - 1 ? 55 : 20; });
                 
-                // 8b. Correlation Per Sampel
+                // 8b. Correlation Per Sampel (termasuk Overall Liking & Kesimpulan)
                 const ws8b = workbook.addWorksheet('8b. Somers d (Per Sampel)');
                 ws8b.addRow(['TABEL KORELASI SOMERS\'D — PER SAMPEL']).font = titleStyle.font;
-                ws8b.mergeCells('A1:F1');
+                ws8b.mergeCells('A1:' + getColLetter(targetAttrs.length + 1) + '1');
                 ws8b.addRow([]);
                 
-                for (let si = 1; si <= numSamples; si++) {
+                for (let si = 1; si <= activeK; si++) {
                     const sampleData = getSampleData(si);
-                    const sampleLabel = sampleNames[si - 1];
-                    ws8b.addRow([`SAMPEL: ${sampleLabel}`]).font = subtitleStyle.font;
-                    ws8b.addRow(['Atribut Sensoris', ...targetAttrs.map(t => variableDefs[t]?.label || t)]);
+                    const sampleLabel = activeSampleNames[si - 1];
+                    ws8b.addRow([`SAMPEL: ${sampleLabel} (n = ${sampleData.length})`]).font = subtitleStyle.font;
+                    const headers8b = ['Atribut Sensoris', ...targetAttrs.map(t => vDefs[t]?.label || t), 'Kesimpulan'];
+                    ws8b.addRow(headers8b);
                     ws8b.getRow(ws8b.rowCount).eachCell(cell => Object.assign(cell, headerStyle));
                     
-                    sensoryAttrs.forEach(sensory => {
-                        const rowData = [variableDefs[sensory]?.label || sensory];
+                    rowAttrs.forEach(sensory => {
+                        const labelSensory = vDefs[sensory]?.label || sensory;
+                        const rowData = [labelSensory];
+                        const cellStatus = [];
+                        const conclusions = [];
                         targetAttrs.forEach(target => {
                             if (sensory === target) {
                                 rowData.push('-');
+                                cellStatus.push('diag');
                             } else {
-                                const x = sampleData.map(row => parseFloat(row[sensory]) || 0);
-                                const y = sampleData.map(row => parseFloat(row[target]) || 0);
-                                
-                                // --- PERBAIKAN LOGIKA & NAMA FUNGSI DI SINI ---
-                                const corr = somersDFullStats(x, y);
-                                rowData.push(`${corr.symmetric.value.toFixed(3)} ${corr.symmetric.p <= 0.05 ? '✓' : '✗'}`);
+                                const x = [], y = [];
+                                sampleData.forEach(row => {
+                                    const valS = parseFloat(row[sensory]) || 0;
+                                    const valT = parseFloat(row[target]) || 0;
+                                    if (valS > 0 && valT > 0) { x.push(valS); y.push(valT); }
+                                });
+                                if (x.length >= 3 && y.length >= 3) {
+                                    const corr = somersDFullStats(x, y);
+                                    const isSig = corr.symmetric.p <= 0.05;
+                                    rowData.push(`${corr.symmetric.value.toFixed(2)}\n(p = ${corr.symmetric.p.toFixed(3)})`);
+                                    cellStatus.push(isSig ? 'sig' : 'nosig');
+                                    const absD = Math.abs(corr.symmetric.value);
+                                    const strength = absD >= 0.8 ? 'sangat kuat' : (absD >= 0.6 ? 'kuat' : (absD >= 0.4 ? 'sedang' : (absD >= 0.2 ? 'lemah' : 'sangat lemah')));
+                                    const sig = isSig ? 'signifikan' : 'tidak signifikan';
+                                    const targetLbl = (vDefs[target]?.label || target).toLowerCase();
+                                    if (sensory === 'overall') conclusions.push(`korelasi kesukaan keseluruhan terhadap ${targetLbl} ${strength}, korelasi ${sig}`);
+                                    else conclusions.push(`korelasi ${labelSensory.toLowerCase()} terhadap ${targetLbl} ${strength}, korelasi ${sig}`);
+                                } else {
+                                    rowData.push('n/a');
+                                    cellStatus.push('na');
+                                }
                             }
                         });
+                        const u = [...new Set(conclusions)];
+                        let kesimpulanText = '';
+                        if (u.length === 1) kesimpulanText = u[0].charAt(0).toUpperCase() + u[0].slice(1) + '.';
+                        else if (u.length === 2) kesimpulanText = (u[0].charAt(0).toUpperCase() + u[0].slice(1)) + '. Namun ' + u[1] + '.';
+                        else if (u.length > 2) kesimpulanText = u.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join('. ') + '.';
+                        rowData.push(kesimpulanText || '-');
                         const row = ws8b.addRow(rowData);
                         row.eachCell(cell => Object.assign(cell, cellStyle));
+                        cellStatus.forEach((st, idx) => {
+                            const c = row.getCell(idx + 2);
+                            if (st === 'sig') Object.assign(c, sigGreen);
+                            else if (st === 'nosig') Object.assign(c, sigRed);
+                            else if (st === 'diag') Object.assign(c, { ...cellStyle, font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF000000' } } });
+                        });
+                        row.getCell(rowData.length).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
                     });
                     ws8b.addRow([]);
                 }
-                ws8b.columns.forEach(col => { col.width = 20; });
+                ws8b.columns.forEach((col, i) => { col.width = i === targetAttrs.length + 1 ? 55 : 20; });
+
+                // 8c. CROSSTAB IBM SPSS (diekspor ke Worksheet Excel tanpa memodifikasi DOM!)
+                const ws8c = workbook.addWorksheet('8c. Crosstab SPSS');
+                const pts = scale.points || 5;
+                const maxCols8c = Math.max(pts + 2, 5);
+                ws8c.addRow(['CROSSTAB & DIRECTIONAL MEASURES (SOMERS\' D) — FORMAT IBM SPSS']).font = titleStyle.font;
+                ws8c.mergeCells('A1:' + getColLetter(maxCols8c - 1) + '1');
+                ws8c.addRow([]);
+                const scoreVals = Array.from({ length: pts }, (_, idx) => idx + 1);
+
+                for (let si = 1; si <= activeK; si++) {
+                    const sampleData = getSampleData(si);
+                    const sampleLabel = activeSampleNames[si - 1];
+                    ws8c.addRow([`SAMPEL: ${sampleLabel} (n = ${sampleData.length})`]).font = subtitleStyle.font;
+
+                    targetAttrs.forEach(target => {
+                        const targetLabel = vDefs[target]?.label || target;
+                        rowAttrs.forEach(sensory => {
+                            if (sensory === target) return;
+                            const sensoryLabel = vDefs[sensory]?.label || sensory;
+                            const x = sampleData.map(row => parseFloat(row[sensory]) || 0);
+                            const y = sampleData.map(row => parseFloat(row[target]) || 0);
+
+                            const freq = Array.from({ length: pts }, () => Array(pts).fill(0));
+                            let validPairs = 0;
+                            for (let idx = 0; idx < Math.min(x.length, y.length); idx++) {
+                                const xi = Math.round(x[idx]);
+                                const yi = Math.round(y[idx]);
+                                if (xi >= 1 && xi <= pts && yi >= 1 && yi <= pts) {
+                                    freq[xi - 1][yi - 1]++;
+                                    validPairs++;
+                                }
+                            }
+                            if (validPairs < 3) return;
+
+                            ws8c.addRow([`${sensoryLabel} * ${targetLabel} — ${sampleLabel}`]).font = { bold: true, size: 10, color: { argb: 'FF1A3A5C' } };
+                            ws8c.addRow([`${sensoryLabel} \\ ${targetLabel}`, ...scoreVals.map(v => `${targetLabel} = ${v}`), 'Total']).eachCell(c => Object.assign(c, headerStyle));
+                            const colTotals = scoreVals.map((_, j) => freq.reduce((sum, r) => sum + r[j], 0));
+                            scoreVals.forEach((vx, ri) => {
+                                const rowTot = freq[ri].reduce((a, b) => a + b, 0);
+                                const r = ws8c.addRow([vx, ...freq[ri], rowTot]);
+                                r.eachCell(c => Object.assign(c, cellStyle));
+                                r.getCell(1).font = { bold: true };
+                                r.getCell(pts + 2).font = { bold: true };
+                            });
+                            const totRow = ws8c.addRow(['Total', ...colTotals, validPairs]);
+                            totRow.eachCell(c => Object.assign(c, { ...cellStyle, font: { bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3E0' } } }));
+
+                            const stats = somersDFullStats(x, y);
+                            ws8c.addRow(['Directional Measures', 'Value', 'Asymptotic SE (a)', 'Approximate T (b)', 'Approximate Sig.']).eachCell(c => Object.assign(c, headerStyle));
+                            const dmRows = [
+                                ['Symmetric', stats.symmetric],
+                                [`${targetLabel} Dependent`, stats.yDependent],
+                                [`${sensoryLabel} Dependent`, stats.xDependent]
+                            ];
+                            dmRows.forEach(([label, st]) => {
+                                const r = ws8c.addRow([label, +st.value.toFixed(3), +st.se.toFixed(3), +st.t.toFixed(3), +st.p.toFixed(3)]);
+                                r.eachCell(c => Object.assign(c, cellStyle));
+                                r.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+                                Object.assign(r.getCell(5), st.p <= 0.05 ? sigGreen : sigRed);
+                            });
+                            ws8c.addRow([]);
+                        });
+                    });
+                }
+                ws8c.columns.forEach((col, i) => { col.width = i === 0 ? 28 : 16; });
             }
         }
-
-// ========== 8c. CROSSTAB IBM SPSS ==========
-const crosstabHTML = generateCrosstabSomersDPerSample();
-if (crosstabHTML) {
-    const od = document.getElementById('outputContent');
-    const section = document.createElement('div');
-    section.innerHTML = crosstabHTML;
-    while (section.firstChild) { od.appendChild(section.firstChild); }
-}
 
         // ========== 9. PREFERENSI PANELIS ==========
         const ws9 = workbook.addWorksheet('9. Preferensi Panelis');
@@ -2962,61 +3315,103 @@ if (crosstabHTML) {
         ws9.getRow(3).eachCell(cell => Object.assign(cell, headerStyle));
         const prefRanking = calculatePreferenceRanking().ranking;
         prefRanking.forEach((r) => {
+            const kodeIdx = r.idx ?? activeSampleNames.indexOf(r.name);
             const row = ws9.addRow([
                 r.rank,
-                `Kode ${getColLetter(sampleNames.indexOf(r.name))}`,
-                r.name, r.score, r.average.toFixed(2), `${r.percentage.toFixed(1)}%`
+                `Kode ${getColLetter(kodeIdx >= 0 ? kodeIdx : 0)}`,
+                r.name, r.score, +r.average.toFixed(2), `${r.percentage.toFixed(1)}%`
             ]);
             row.eachCell(cell => Object.assign(cell, cellStyle));
-            if (r.rank === 1) row.eachCell(cell => Object.assign(cell, goldStyle));
-            else if (r.rank === 2) row.eachCell(cell => Object.assign(cell, { ...cellStyle, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E0E0' } } }));
+            if (r.rank === 1 && r.score > 0) row.eachCell(cell => Object.assign(cell, goldStyle));
+            else if (r.rank === 2 && r.score > 0) row.eachCell(cell => Object.assign(cell, { ...cellStyle, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E0E0' } } }));
         });
         ws9.columns.forEach(col => { col.width = 20; });
 
+        // ========== 9b. RELIABILITAS & KORELASI SPEARMAN (Mode Profesional) ==========
+        if (isGold && !useFriedmanFallback) {
+            const ws9b = workbook.addWorksheet('9b. Reliabilitas & Spearman');
+            ws9b.addRow(['RELIABILITAS (CRONBACH\'S ALPHA) & KORELASI SPEARMAN']).font = titleStyle.font;
+            ws9b.mergeCells('A1:C1');
+            ws9b.addRow([]);
+            ws9b.addRow(['RELIABILITAS ANTAR SAMPEL — CRONBACH\'S ALPHA']).font = subtitleStyle.font;
+            ws9b.addRow(['Atribut', 'Cronbach\'s Alpha', 'Reliabilitas']).eachCell(c => Object.assign(c, headerStyle));
+            Object.entries(lastAnalysisResults.cronResults || {}).forEach(([attr, ca]) => {
+                const row = ws9b.addRow([attr, +(ca.alpha ?? 0).toFixed(3), ca.level || '-']);
+                row.eachCell(c => Object.assign(c, cellStyle));
+                Object.assign(row.getCell(3), ca.isReliable ? sigGreen : sigYellow);
+            });
+            ws9b.addRow([]);
+            const overallLbl = lastAnalysisResults.overallLabel || getOverallLabel();
+            ws9b.addRow([`KORELASI SPEARMAN DENGAN ${overallLbl.toUpperCase()}`]).font = subtitleStyle.font;
+            ws9b.addRow([`Atribut vs ${overallLbl}`, 'Spearman (rho)', 'Kekuatan']).eachCell(c => Object.assign(c, headerStyle));
+            Object.entries(lastAnalysisResults.spearmanResults || {}).forEach(([attr, sp]) => {
+                const row = ws9b.addRow([attr, +(sp.rho ?? 0).toFixed(3), sp.strength || '-']);
+                row.eachCell(c => Object.assign(c, cellStyle));
+            });
+            ws9b.columns.forEach(col => { col.width = 26; });
+        }
+
         // ========== 10. T2B SUMMARY (Hedonik) ==========
-        if (AppConfig.testMode === TestMode.HEDONIK) {
-            const sensoryAttrs = getActiveSensoryAttrs();
+        if (activeMode === TestMode.HEDONIK) {
+            const rowAttrs = getActiveRowAttrsForMatrix();
             const targetAttrs = getActiveTargetAttrs();
-            if (sensoryAttrs.length > 0 && targetAttrs.length > 0) {
+            if (rowAttrs.length > 0 && targetAttrs.length > 0) {
                 const ws10 = workbook.addWorksheet('10. T2B Summary');
                 ws10.addRow(['TOP 2 BOX (T2B) ANALYSIS']).font = titleStyle.font;
                 ws10.mergeCells('A1:' + getColLetter(targetAttrs.length + 2) + '1');
-                ws10.addRow(['Rumus: T2B = (Responden skor ≥ 4 / Total Responden) × 100%']).font = { size: 9, italic: true };
+                ws10.addRow([`Rumus Joint T2B: (Responden skor atribut ≥ ${scale.threshold} & target ≥ ${scale.threshold} / Total Pasangan Valid) × 100%`]).font = { size: 9, italic: true };
                 ws10.addRow([]);
                 
-                for (let si = 1; si <= numSamples; si++) {
+                for (let si = 1; si <= activeK; si++) {
                     const sampleData = getSampleData(si);
                     const totalResponden = sampleData.length;
-                    ws10.addRow([`SAMPEL: ${sampleNames[si - 1]} (n=${totalResponden})`]).font = subtitleStyle.font;
-                    ws10.addRow(['Atribut Sensoris', ...targetAttrs.map(t => variableDefs[t]?.label || t), 'Mean Atribut']);
+                    ws10.addRow([`SAMPEL: ${activeSampleNames[si - 1]} (n=${totalResponden})`]).font = subtitleStyle.font;
+                    ws10.addRow(['Atribut Sensoris', ...targetAttrs.map(t => vDefs[t]?.label || t), 'Mean Atribut', 'Keterangan']);
                     ws10.getRow(ws10.rowCount).eachCell(cell => Object.assign(cell, headerStyle));
                     
-                    sensoryAttrs.forEach(sensory => {
-                        const rowData = [variableDefs[sensory]?.label || sensory];
+                    rowAttrs.forEach(sensory => {
+                        const rowData = [vDefs[sensory]?.label || sensory];
+                        const pctValues = [];
                         targetAttrs.forEach(target => {
-                            const count = sampleData.filter(row => parseFloat(row[target]) >= 4).length;
-                            const pct = totalResponden > 0 ? (count / totalResponden) * 100 : 0;
+                            const validData = sampleData.filter(row => parseFloat(row[sensory]) > 0 && parseFloat(row[target]) > 0);
+                            const count = validData.filter(row => parseFloat(row[sensory]) >= scale.threshold && parseFloat(row[target]) >= scale.threshold).length;
+                            const pct = validData.length > 0 ? (count / validData.length) * 100 : 0;
+                            pctValues.push(pct);
                             rowData.push(`${pct.toFixed(1)}%`);
                         });
-                        const sensoryMean = mean(sampleData.map(r => parseFloat(r[sensory]) || 0).filter(v => v > 0));
+                        const validSensoryScores = sampleData.map(r => parseFloat(r[sensory]) || 0).filter(v => v > 0);
+                        const sensoryMean = mean(validSensoryScores);
                         rowData.push(sensoryMean.toFixed(2));
+                        const ketPlain = generateDynamicKeterangan(sampleData, sensory, targetAttrs, totalResponden)
+                            .replace(/<br\s*\/?>/gi, '; ')
+                            .replace(/<[^>]+>/g, '');
+                        rowData.push(ketPlain);
                         const row = ws10.addRow(rowData);
                         row.eachCell(cell => Object.assign(cell, cellStyle));
+                        pctValues.forEach((pct, idx) => {
+                            const c = row.getCell(idx + 2);
+                            if (pct >= 80) Object.assign(c, sigGreen);
+                            else if (pct >= 60) Object.assign(c, sigYellow);
+                            else Object.assign(c, sigRed);
+                        });
+                        row.getCell(rowData.length).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
                     });
                     
                     // Rata-rata T2B Target
                     const avgRow = ['🎯 Rata-rata T2B Target'];
                     targetAttrs.forEach(target => {
-                        const count = sampleData.filter(row => parseFloat(row[target]) >= 4).length;
-                        const pct = totalResponden > 0 ? (count / totalResponden) * 100 : 0;
+                        const validTargetData = sampleData.filter(row => parseFloat(row[target]) > 0);
+                        const count = validTargetData.filter(row => parseFloat(row[target]) >= scale.threshold).length;
+                        const pct = validTargetData.length > 0 ? (count / validTargetData.length) * 100 : 0;
                         avgRow.push(`${pct.toFixed(1)}%`);
                     });
-                    avgRow.push('-');
-                    const ar = ws10.addRow(avgRow);
-                    ar.eachCell(cell => Object.assign(cell, sigGreen));
+                    avgRow.push('-', `Persentase panelis yang memberi skor ${scale.threshold}-${scale.points} (${scale.thresholdLabel})`);
+                    const avgRowExcel = ws10.addRow(avgRow);
+                    avgRowExcel.eachCell(cell => Object.assign(cell, sigGreen));
+                    avgRowExcel.getCell(avgRow.length).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
                     ws10.addRow([]);
                 }
-                ws10.columns.forEach(col => { col.width = 18; });
+                ws10.columns.forEach((col, i) => { col.width = i === targetAttrs.length + 2 ? 48 : 18; });
             }
         }
 
@@ -3054,7 +3449,7 @@ if (crosstabHTML) {
         a.download = fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`;
         a.click();
         URL.revokeObjectURL(url);
-        updateStatus(`✅ Excel Lengkap (${numSamples} sampel, ${pk.length} atribut) berhasil didownload`);
+        updateStatus(`✅ Excel Lengkap (${activeK} sampel, ${pk.length} atribut) berhasil didownload`);
         showToast('📥 Berhasil mengekspor Laporan Excel Lengkap.', 'success');
     } catch (error) {
         console.error('Excel error:', error);
@@ -3090,14 +3485,21 @@ async function downloadSummaryExcel() {
         workbook.created = new Date();
         
         const ar = lastAnalysisResults.anovaResults;
-        const modeLabel = lastAnalysisResults.analysisMode === TestMode.HEDONIK ? 'Hedonik' : 'Deskriptif';
+        const fr = lastAnalysisResults.friedResults || {};
+        const useFriedmanFallback = !!lastAnalysisResults.useFriedmanFallback;
+        const isAttrSig = (attr) => useFriedmanFallback ? (fr[attr]?.isSig ?? ar[attr]?.sig ?? false) : (ar[attr]?.sig ?? false);
+        const activeMode = lastAnalysisResults.analysisMode || AppConfig.testMode;
+        const modeLabel = activeMode === TestMode.HEDONIK ? 'Hedonik' : 'Deskriptif';
+        const activeK = lastAnalysisResults.numSamples || numSamples;
+        const activeSampleNames = lastAnalysisResults.sampleNames || sampleNames;
         const targetEval = evaluateTargetFromResults(ar);
         const pref = calculatePreferenceRanking();
-        const sigAttrs = Object.entries(ar).filter(([, v]) => v.sig).map(([k]) => k);
-        const nonSigAttrs = Object.entries(ar).filter(([, v]) => !v.sig).map(([k]) => k);
-        const pk = getActivePK();
-        const sl = getActiveSL();
-        const scale = getActiveScale();
+        const sigAttrs = Object.keys(ar).filter(attr => isAttrSig(attr));
+        const nonSigAttrs = Object.keys(ar).filter(attr => !isAttrSig(attr));
+        const pk = lastAnalysisResults.activeVariables || getActivePK();
+        const vDefs = lastAnalysisResults.variableDefs || variableDefs;
+        const sl = pk.map(v => vDefs[v]?.label || v);
+        const scale = AppConfig.scales[activeMode] || getActiveScale();
         const spiderData = lastAnalysisResults.spiderData;
         
         // === STYLES ===
@@ -3105,7 +3507,6 @@ async function downloadSummaryExcel() {
         const sectionTitle = { font: { bold: true, size: 12, color: { argb: 'FFFFFFFF' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1A3A5C' } }, alignment: { horizontal: 'left', vertical: 'middle' } };
         const headerStyle = { font: { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF34495E' } }, alignment: { horizontal: 'center', vertical: 'middle', wrapText: true }, border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } } };
         const cellStyle = { font: { size: 10 }, alignment: { horizontal: 'center', vertical: 'middle', wrapText: true }, border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } } };
-        const narrativeStyle = { font: { size: 10 }, alignment: { horizontal: 'left', vertical: 'top', wrapText: true }, border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } } };
         const sigGreen = { font: { bold: true, color: { argb: 'FF155724' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD4EDDA' } }, alignment: { horizontal: 'center', vertical: 'middle', wrapText: true }, border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } } };
         const sigYellow = { font: { bold: true, color: { argb: 'FF856404' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3CD' } }, alignment: { horizontal: 'center', vertical: 'middle', wrapText: true }, border: { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } } };
         
@@ -3120,8 +3521,8 @@ async function downloadSummaryExcel() {
         ws1.mergeCells(`A${ws1.rowCount}:D${ws1.rowCount}`);
         const info = [
             ['Jumlah Panelis', dataRows.length],
-            ['Jumlah Sampel', numSamples],
-            ['Nama Sampel', sampleNames.join(', ')],
+            ['Jumlah Sampel', activeK],
+            ['Nama Sampel', activeSampleNames.join(', ')],
             ['Mode Uji', modeLabel],
             ['Jumlah Atribut', pk.length]
         ];
@@ -3139,19 +3540,17 @@ async function downloadSummaryExcel() {
         ws1.addRow([]);
         
         if (targetEval.total > 0) {
-            const parsed = parseTargetString(targetConfig.rawInput);
             const treatIndices = targetEval.treatIndices || [];
-            const baseIndices = targetEval.baseIndices || [];
             
             const evalHeaders = ['Atribut'];
             treatIndices.forEach(i => {
-                evalHeaders.push(sampleNames[i]);
+                evalHeaders.push(activeSampleNames[i] || sampleNames[i]);
             });
             evalHeaders.push('Baseline (Target)');
             ws1.addRow(evalHeaders).eachCell(c => Object.assign(c, headerStyle));
             
             targetEval.details.forEach(d => {
-                const row = [d.attr];
+                const row = [d.rawAttr || d.attr];
                 d.treatMeans.forEach(t => {
                     row.push(`${t.mean.toFixed(2)} ${t.pass ? '✅' : '❌'}`);
                 });
@@ -3169,30 +3568,35 @@ async function downloadSummaryExcel() {
 
         // ========== 2. SIGNIFIKANSI & PEMBAHASAN ==========
         const ws2 = workbook.addWorksheet('2. Signifikansi');
-        ws2.addRow(['📊 TABEL SIGNIFIKANSI']).font = titleStyle.font;
-        const ws2MaxCol = getColLetter(numSamples + 3);
+        ws2.addRow([`📊 TABEL SIGNIFIKANSI${useFriedmanFallback ? ' (ACUAN FRIEDMAN)' : ''}`]).font = titleStyle.font;
+        const ws2MaxCol = getColLetter(activeK + 3);
         ws2.mergeCells('A1:' + ws2MaxCol + '1');
         ws2.addRow([]);
         
-        const sigHeaders = ['Atribut', ...sampleNames.map((_, i) => `Mean ${getColLetter(i)}`), 'p-value', 'Sig vs α=0.05', 'Kesimpulan'];
+        const sigHeaders = ['Atribut', ...activeSampleNames.map((_, i) => `Mean ${getColLetter(i)}`), 'p-value', 'Sig vs α=0.05', 'Kesimpulan'];
         ws2.addRow(sigHeaders).eachCell(c => Object.assign(c, headerStyle));
         
         Object.keys(ar).forEach(attr => {
             const a = ar[attr];
+            const f = fr[attr];
             const rowData = [attr];
-            for (let s = 0; s < numSamples; s++) {
-                rowData.push(a.sampleMeans ? a.sampleMeans[s].toFixed(3) : '-');
+            for (let s = 0; s < activeK; s++) {
+                rowData.push(a.sampleMeans ? +a.sampleMeans[s].toFixed(3) : '-');
             }
             const pVal = a.pValue ?? NaN;
+            const isSig = isAttrSig(attr);
             rowData.push(isNaN(pVal) ? 'N/A' : pVal.toFixed(4));
-            rowData.push(isNaN(pVal) ? 'N/A' : (a.sig ? `p < 0.05` : `p ≥ 0.05`));
-            rowData.push(a.sig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan');
+            const sigText = useFriedmanFallback && f
+                ? (f.isSig ? `χ²=${f.chi2.toFixed(2)} (<0.05)` : `χ²=${f.chi2.toFixed(2)} (≥0.05)`)
+                : (isNaN(pVal) ? 'N/A' : (isSig ? `p < 0.05` : `p ≥ 0.05`));
+            rowData.push(sigText);
+            rowData.push((isSig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan') + (useFriedmanFallback ? ' (Friedman)' : ''));
             
             const row = ws2.addRow(rowData);
             row.eachCell(c => Object.assign(c, cellStyle));
             const sigCell = row.getCell(rowData.length - 1);
             const concCell = row.getCell(rowData.length);
-            if (a.sig) { Object.assign(sigCell, sigGreen); Object.assign(concCell, sigGreen); }
+            if (isSig) { Object.assign(sigCell, sigGreen); Object.assign(concCell, sigGreen); }
             else { Object.assign(sigCell, sigYellow); Object.assign(concCell, sigYellow); }
         });
         
@@ -3201,8 +3605,7 @@ async function downloadSummaryExcel() {
         ws2.mergeCells(`A${ws2.rowCount}:${ws2MaxCol}${ws2.rowCount}`);
         ws2.addRow([]);
         
-        // Narasi Pembahasan
-        let sigNarrative = `Berdasarkan analisis ANOVA, dari total ${Object.keys(ar).length} atribut yang diuji, terdapat ${sigAttrs.length} atribut yang menunjukkan perbedaan signifikan (p < 0.05) dan ${nonSigAttrs.length} atribut yang tidak menunjukkan perbedaan signifikan (p ≥ 0.05) antar sampel.\n\n`;
+        let sigNarrative = `Berdasarkan ${useFriedmanFallback ? 'uji Non-Parametrik Friedman (acuan utama)' : 'analisis ANOVA'}, dari total ${Object.keys(ar).length} atribut yang diuji, terdapat ${sigAttrs.length} atribut yang menunjukkan perbedaan signifikan (p < 0.05) dan ${nonSigAttrs.length} atribut yang tidak menunjukkan perbedaan signifikan (p ≥ 0.05) antar sampel.\n\n`;
         
         if (sigAttrs.length > 0) {
             sigNarrative += `ATRIBUT BERBEDA SIGNIFIKAN:\n${sigAttrs.join(', ')}\n\nAtribut-atribut ini merupakan indikator utama bahwa perlakuan atau formulasi pada masing-masing sampel memberikan dampak yang nyata terhadap persepsi panelis. Panelis dapat dengan jelas membedakan kualitas sampel berdasarkan atribut-atribut ini. Perbedaan signifikan ini menjadi landasan statistik yang kuat untuk pemetaan profil sensoris dan penentuan produk unggulan.\n\n`;
@@ -3221,23 +3624,24 @@ async function downloadSummaryExcel() {
         narrativeRow.height = 200;
         
         ws2.getColumn(1).width = 25;
-        for (let i = 2; i <= numSamples + 4; i++) ws2.getColumn(i).width = 18;
+        for (let i = 2; i <= activeK + 4; i++) ws2.getColumn(i).width = 18;
 
         // ========== 3. SPIDER WEB & PEMBAHASAN ==========
         const ws3 = workbook.addWorksheet('3. Spider Web');
         ws3.addRow(['🕸️ SPIDER WEB CHART DATA & ANALISIS']).font = titleStyle.font;
-        const ws3MaxCol = getColLetter(Math.max(numSamples + 1, 6));
+        const ws3MaxCol = getColLetter(Math.max(activeK + 1, 6));
         ws3.mergeCells('A1:' + ws3MaxCol + '1');
         ws3.addRow([]);
+        const isTwoAttrs = pk.length === 2;
         
         if (spiderData) {
-            const spiderHeaders = ['Atribut', ...sampleNames.map((n, i) => `${getColLetter(i)}: ${n}`), 'Rata-rata'];
+            const spiderHeaders = ['Atribut', ...activeSampleNames.map((n, i) => `${getColLetter(i)}: ${n}`), 'Rata-rata'];
             ws3.addRow(spiderHeaders).eachCell(c => Object.assign(c, headerStyle));
             
             pk.forEach((p, pi) => {
                 const rowData = [sl[pi]];
                 let sum = 0, count = 0;
-                for (let si = 0; si < numSamples; si++) {
+                for (let si = 0; si < activeK; si++) {
                     const val = spiderData[sl[pi]] ? spiderData[sl[pi]][si] || 0 : 0;
                     rowData.push(+val.toFixed(3));
                     if (val > 0) { sum += val; count++; }
@@ -3247,45 +3651,50 @@ async function downloadSummaryExcel() {
                 row.eachCell(c => Object.assign(c, cellStyle));
             });
             
-            // Rata-rata per sampel
             ws3.addRow([]);
             ws3.addRow(['RATA-RATA KESELURUHAN PER SAMPEL']).eachCell(c => Object.assign(c, sectionTitle));
             ws3.mergeCells(`A${ws3.rowCount}:${ws3MaxCol}${ws3.rowCount}`);
-            ws3.addRow(['Sampel', 'Rata-rata', 'Nilai Tertinggi', 'Atribut Tertinggi', 'Nilai Terendah', 'Atribut Terendah', 'Rentang']).eachCell(c => Object.assign(c, headerStyle));
+            ws3.addRow([
+                'Sampel', 'Rata-rata',
+                isTwoAttrs ? 'Nilai Lebih Tinggi' : 'Nilai Tertinggi',
+                isTwoAttrs ? 'Atribut Lebih Tinggi' : 'Atribut Tertinggi',
+                isTwoAttrs ? 'Nilai Lebih Rendah' : 'Nilai Terendah',
+                isTwoAttrs ? 'Atribut Lebih Rendah' : 'Atribut Terendah',
+                'Rentang'
+            ]).eachCell(c => Object.assign(c, headerStyle));
             
-            for (let si = 0; si < numSamples; si++) {
+            for (let si = 0; si < activeK; si++) {
                 const means = pk.map((p, pi) => spiderData[sl[pi]] ? spiderData[sl[pi]][si] || 0 : 0);
-                const avg = means.reduce((a, b) => a + b, 0) / means.length;
-                const maxVal = Math.max(...means);
-                const minVal = Math.min(...means);
+                const avg = means.length > 0 ? means.reduce((a, b) => a + b, 0) / means.length : 0;
+                const maxVal = means.length > 0 ? Math.max(...means) : 0;
+                const minVal = means.length > 0 ? Math.min(...means) : 0;
                 const maxIdx = means.indexOf(maxVal);
                 const minIdx = means.indexOf(minVal);
                 const row = ws3.addRow([
-                    sampleNames[si], +avg.toFixed(3), +maxVal.toFixed(3), sl[maxIdx],
-                    +minVal.toFixed(3), sl[minIdx], +(maxVal - minVal).toFixed(3)
+                    activeSampleNames[si], +avg.toFixed(3), +maxVal.toFixed(3), sl[maxIdx] || '-',
+                    +minVal.toFixed(3), sl[minIdx] || '-', +(maxVal - minVal).toFixed(3)
                 ]);
                 row.eachCell(c => Object.assign(c, cellStyle));
             }
         }
         
-        // Pembahasan Spider Web
         ws3.addRow([]);
         ws3.addRow(['📈 PEMBAHASAN SPIDER WEB CHART']).eachCell(c => Object.assign(c, sectionTitle));
         ws3.mergeCells(`A${ws3.rowCount}:${ws3MaxCol}${ws3.rowCount}`);
         ws3.addRow([]);
         
-        let spiderNarrative = `Spider Web Chart memvisualisasikan profil sensoris dari ${numSamples} sampel berdasarkan ${pk.length} atribut. Setiap sumbu mewakili satu atribut dengan skala 1-5. Semakin luas area polygon, semakin tinggi penilaian panelis secara keseluruhan.\n\n`;
+        let spiderNarrative = `Spider Web Chart memvisualisasikan profil sensoris dari ${activeK} sampel berdasarkan ${pk.length} atribut. Setiap sumbu mewakili satu atribut dengan skala 1-${scale.points}. Semakin luas area polygon, semakin tinggi penilaian panelis secara keseluruhan.\n\n`;
         
         if (spiderData) {
             const sampleProfiles = [];
-            for (let si = 0; si < numSamples; si++) {
+            for (let si = 0; si < activeK; si++) {
                 const means = pk.map((p, pi) => spiderData[sl[pi]] ? spiderData[sl[pi]][si] || 0 : 0);
-                const avg = means.reduce((a, b) => a + b, 0) / means.length;
-                const maxVal = Math.max(...means);
-                const minVal = Math.min(...means);
+                const avg = means.length > 0 ? means.reduce((a, b) => a + b, 0) / means.length : 0;
+                const maxVal = means.length > 0 ? Math.max(...means) : 0;
+                const minVal = means.length > 0 ? Math.min(...means) : 0;
                 sampleProfiles.push({
-                    name: sampleNames[si], avg, maxVal, minVal,
-                    maxAttr: sl[means.indexOf(maxVal)], minAttr: sl[means.indexOf(minVal)],
+                    name: activeSampleNames[si], avg, maxVal, minVal,
+                    maxAttr: sl[means.indexOf(maxVal)] || '-', minAttr: sl[means.indexOf(minVal)] || '-',
                     range: maxVal - minVal
                 });
             }
@@ -3293,7 +3702,7 @@ async function downloadSummaryExcel() {
             const best = sampleProfiles[0];
             const worst = sampleProfiles[sampleProfiles.length - 1];
             
-            if (numSamples === 2) {
+            if (activeK === 2) {
                 const isAvgEqual = Math.abs(best.avg - worst.avg) < 0.001;
                 if (isAvgEqual) {
                     spiderNarrative += `PROFIL SENSORIS (KEDUA SAMPEL SETARA):\n`;
@@ -3320,7 +3729,7 @@ async function downloadSummaryExcel() {
         spiderNarrativeRow.height = 250;
         
         ws3.getColumn(1).width = 25;
-        for (let i = 2; i <= Math.max(numSamples + 2, 7); i++) ws3.getColumn(i).width = 18;
+        for (let i = 2; i <= Math.max(activeK + 2, 7); i++) ws3.getColumn(i).width = 18;
 
         // Insert Spider Web Image
         try {
@@ -3331,14 +3740,11 @@ async function downloadSummaryExcel() {
                     base64: imgData,
                     extension: 'png',
                 });
-                // Place image below the narrative
                 ws3.addImage(imageId, {
                     tl: { col: 0, row: ws3.rowCount + 1 },
                     ext: { width: 500, height: 500 }
                 });
-                
-                // Add some blank rows to account for the image height
-                for(let k=0; k<30; k++) ws3.addRow([]);
+                for (let br = 0; br < 30; br++) ws3.addRow([]);
             }
         } catch(e) { console.error('Gagal memuat gambar spider chart ke excel', e); }
 
@@ -3350,14 +3756,15 @@ async function downloadSummaryExcel() {
         
         ws4.addRow(['Rank', 'Kode', 'Nama Sampel', 'Total Poin', 'Rata-rata Poin', 'Persentase Poin']).eachCell(c => Object.assign(c, headerStyle));
         pref.ranking.forEach((r) => {
+            const kodeIdx = r.idx ?? activeSampleNames.indexOf(r.name);
             const row = ws4.addRow([
                 r.rank,
-                `Kode ${getColLetter(sampleNames.indexOf(r.name))}`,
-                r.name, r.score, r.average.toFixed(2), `${r.percentage.toFixed(1)}%`
+                `Kode ${getColLetter(kodeIdx >= 0 ? kodeIdx : 0)}`,
+                r.name, r.score, +r.average.toFixed(2), `${r.percentage.toFixed(1)}%`
             ]);
             row.eachCell(c => Object.assign(c, cellStyle));
-            if (r.rank === 1) row.eachCell(c => Object.assign(c, { ...cellStyle, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF9C4' } } }));
-            else if (r.rank === 2) row.eachCell(c => Object.assign(c, { ...cellStyle, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E0E0' } } }));
+            if (r.rank === 1 && r.score > 0) row.eachCell(c => Object.assign(c, { ...cellStyle, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF9C4' } } }));
+            else if (r.rank === 2 && r.score > 0) row.eachCell(c => Object.assign(c, { ...cellStyle, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E0E0' } } }));
         });
         
         ws4.addRow([]);
@@ -3367,11 +3774,14 @@ async function downloadSummaryExcel() {
         
         const winner = pref.ranking[0];
         const second = pref.ranking[1];
-        const isTwoSamples = numSamples === 2;
-        const isTie5050 = isTwoSamples && pref.ranking.length >= 2 && (pref.ranking[0].score === pref.ranking[1].score || Math.abs(pref.ranking[0].percentage - pref.ranking[1].percentage) < 0.05);
+        const isTwoSamples = activeK === 2;
+        const hasPrefData = pref.ranking.length > 0 && pref.ranking[0].score > 0;
+        const isTie5050 = isTwoSamples && hasPrefData && pref.ranking.length >= 2 && (pref.ranking[0].score === pref.ranking[1].score || Math.abs(pref.ranking[0].percentage - pref.ranking[1].percentage) < 0.05);
 
         let prefNarrative = `PREFERENSI PANELIS:\n\n`;
-        if (isTie5050) {
+        if (!hasPrefData) {
+            prefNarrative += `Data preferensi panelis pada kolom PREFERENSI belum diisi (total 0 poin), sehingga peringkat preferensi keseluruhan belum dapat ditentukan.`;
+        } else if (isTie5050) {
             prefNarrative += `HASIL PREFERENSI (SEIMBANG 50% : 50%):\n\n`;
             prefNarrative += `Berdasarkan metode pembobotan peringkat (Borda count), kedua sampel (${pref.ranking[0].name} dan ${pref.ranking[1].name}) memperoleh hasil yang berimbang sempurna (50% : 50%) dengan perolehan masing-masing ${pref.ranking[0].score} poin (rata-rata ${pref.ranking[0].average.toFixed(2)} poin per panelis) atau 50.0% dari seluruh poin preferensi.\n\n`;
             prefNarrative += `Responden panelis terbagi secara merata dalam menentukan pilihannya, sehingga secara preferensi tidak ada sampel yang lebih unggul dibandingkan yang lain. Temuan ini menegaskan bahwa kedua formulasi memiliki daya terima yang setara di mata konsumen.`;
@@ -3388,7 +3798,7 @@ async function downloadSummaryExcel() {
         }
         
         const prefNarrativeRow = ws4.addRow([prefNarrative]);
-        ws4.mergeCells(`A${ws4.rowCount}:E${ws4.rowCount}`);
+        ws4.mergeCells(`A${ws4.rowCount}:F${ws4.rowCount}`);
         prefNarrativeRow.getCell(1).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
         prefNarrativeRow.height = 150;
         
@@ -3396,7 +3806,8 @@ async function downloadSummaryExcel() {
         ws4.getColumn(2).width = 15;
         ws4.getColumn(3).width = 25;
         ws4.getColumn(4).width = 18;
-        ws4.getColumn(5).width = 15;
+        ws4.getColumn(5).width = 18;
+        ws4.getColumn(6).width = 18;
 
         // ========== 5. KESIMPULAN & REKOMENDASI ==========
         const ws5 = workbook.addWorksheet('5. Kesimpulan & Rekomendasi');
@@ -3427,6 +3838,11 @@ async function downloadSummaryExcel() {
 function drawSpiderChart(canvasId, samplesData, labels, sampleNames) {
 const cv = document.getElementById(canvasId);
 if (!cv) return;
+drawSpiderChartToCanvas(cv, samplesData, labels, sampleNames);
+}
+
+function drawSpiderChartToCanvas(cv, samplesData, labels, sampleNames) {
+if (!cv) return;
 cv.height = 620;
 const ctx = cv.getContext('2d');
 const w = cv.width, h = cv.height;
@@ -3434,12 +3850,58 @@ const cx = w / 2, cy = (h - 60) / 2;
 const padding = 130;
 const radius = Math.min(cx, cy) - padding;
 const n = labels.length;
-if (n < 3) return;
 const colors = ['rgba(26,115,232,0.7)','rgba(217,48,37,0.7)','rgba(13,144,79,0.7)','rgba(230,168,23,0.7)','rgba(147,51,234,0.7)'];
 const bcolors = ['#1a73e8','#d93025','#0d904f','#e6a817','#9333ea'];
+const allVals = samplesData.flatMap(sd => sd.values || []).filter(v => typeof v === 'number' && !isNaN(v));
+const scalePts = getActiveScale()?.points || 5;
+const maxScale = Math.max(scalePts, ...allVals.map(v => Math.ceil(v)));
 ctx.clearRect(0, 0, w, h);
-for (let lv = 1; lv <= 5; lv++) {
-const r = (radius / 5) * lv;
+if (n === 0) return;
+if (n < 3) {
+  const topY = 60, leftX = 140, chartW = w - 190, groupH = Math.min(180, (h - 140) / n);
+  for (let lv = 0; lv <= maxScale; lv++) {
+    const gx = leftX + (chartW / maxScale) * lv;
+    ctx.beginPath(); ctx.moveTo(gx, topY); ctx.lineTo(gx, topY + groupH * n);
+    ctx.strokeStyle = '#e5e7eb'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#666'; ctx.font = 'bold 10px Segoe UI'; ctx.textAlign = 'center';
+    ctx.fillText(lv.toString(), gx, topY - 12);
+  }
+  const barH = Math.max(12, Math.min(28, (groupH - 24) / Math.max(1, samplesData.length)));
+  labels.forEach((lbl, li) => {
+    const gy = topY + li * groupH;
+    ctx.fillStyle = '#1a3a5c'; ctx.font = 'bold 11px Segoe UI'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, leftX - 12, gy + groupH / 2);
+    samplesData.forEach((sd, si) => {
+      const val = Math.max(0, sd.values[li] || 0);
+      const bw = (chartW / maxScale) * val;
+      const by = gy + 12 + si * (barH + 4);
+      const cIdx = si % bcolors.length;
+      ctx.fillStyle = colors[cIdx]; ctx.fillRect(leftX, by, bw, barH);
+      ctx.strokeStyle = bcolors[cIdx]; ctx.strokeRect(leftX, by, bw, barH);
+      ctx.fillStyle = '#1a3a5c'; ctx.textAlign = 'left'; ctx.font = 'bold 10px Segoe UI';
+      ctx.fillText(val.toFixed(2), leftX + bw + 6, by + barH / 2);
+    });
+  });
+  if (sampleNames && sampleNames.length > 0) {
+    const legendY = h - 30;
+    const itemWidth = samplesData.length > 4 ? Math.floor((w - 30) / samplesData.length) : 130;
+    let startX = cx - (samplesData.length * itemWidth) / 2;
+    ctx.font = samplesData.length > 4 ? 'bold 10px Segoe UI' : 'bold 12px Segoe UI'; ctx.textBaseline = 'middle';
+    samplesData.forEach((_, si) => {
+      const cIdx = si % bcolors.length, x = startX + si * itemWidth;
+      ctx.fillStyle = bcolors[cIdx]; ctx.fillRect(x, legendY - 6, 12, 12);
+      ctx.strokeStyle = '#999'; ctx.strokeRect(x, legendY - 6, 12, 12);
+      ctx.fillStyle = '#333'; ctx.textAlign = 'left';
+      const maxLen = samplesData.length > 4 ? 9 : 12;
+      const rawName = sampleNames[si] || '';
+      const displayName = rawName.length > maxLen ? rawName.substring(0, maxLen - 1) + '…' : rawName;
+      ctx.fillText(`${getColLetter(si)}: ${displayName}`, x + 16, legendY + 1);
+    });
+  }
+  return;
+}
+for (let lv = 1; lv <= maxScale; lv++) {
+const r = (radius / maxScale) * lv;
 ctx.beginPath();
 for (let i = 0; i <= n; i++) {
 const a = (Math.PI * 2 / n) * i - Math.PI / 2;
@@ -3494,7 +3956,7 @@ const points = [];
 for (let i = 0; i < n; i++) {
 const val = sd.values[i] || 0;
 if (val <= 0) continue;
-const r = (radius / 5) * val;
+const r = (radius / maxScale) * val;
 const a = (Math.PI * 2 / n) * i - Math.PI / 2;
 const x = cx + r * Math.cos(a);
 const y = cy + r * Math.sin(a);
@@ -3616,14 +4078,60 @@ function getTCritical(df, alpha) {
 }
 function median(a) { const f=a.filter(v=>v>0).sort((x,y)=>x-y); if(!f.length)return 0; const half=Math.floor(f.length/2); return f.length%2?f[half]:(f[half-1]+f[half])/2; }
 function spearmanCorrelation(x,y){ const n=Math.min(x.length,y.length); if(n<2) return 0; const rank=(arr)=>{ const sorted=arr.map((v,i)=>({v,i})).sort((a,b)=>a.v-b.v); const r=Array(n); let i=0; while(i<n){ let j=i; while(j<n&&sorted[j].v===sorted[i].v) j++; const avg=(i+j+1)/2; for(let m=i;m<j;m++) r[sorted[m].i]=avg; i=j; } return r; }; return pearsonCorrelation(rank(x),rank(y)); }
-function leveneTest(groups) { const gMedians=groups.map(g=>median(g)); const zScores=groups.map((g,i)=>g.map(v=>Math.abs(v-gMedians[i]))); const allZ=zScores.flat(); const gZM=mean(allZ); const k=groups.length,N=allZ.length; let ssB=0; zScores.forEach((z,i)=>ssB+=z.length*Math.pow(mean(z)-gZM,2)); let ssW=0; zScores.forEach((z,i)=>{const zm=mean(z); z.forEach(v=>ssW+=Math.pow(v-zm,2));}); const df1=k-1,df2=N-k,msB=ssB/df1,msW=ssW/df2,F=msW>0?msB/msW:0,fCrit=getFCritical(df1,df2,0.05); return {F,df1,df2,isHomogeneous:F<=fCrit}; }
+function leveneTest(groups) { const cleanGroups=groups.map(g=>g.filter(v=>typeof v==='number'&&!isNaN(v)&&v>0)); const arithMean=(arr)=>arr.length>0?arr.reduce((a,b)=>a+b,0)/arr.length:0; const gMedians=cleanGroups.map(g=>median(g)); const zScores=cleanGroups.map((g,i)=>g.map(v=>Math.abs(v-gMedians[i]))); const allZ=zScores.flat(); const gZM=arithMean(allZ); const k=cleanGroups.length,N=allZ.length,df1=k-1,df2=N-k; if (df1<=0||df2<=0) return {F:0,df1:Math.max(0,df1),df2:Math.max(0,df2),isHomogeneous:true}; let ssB=0; zScores.forEach(z=>{ssB+=z.length*Math.pow(arithMean(z)-gZM,2);}); let ssW=0; zScores.forEach(z=>{const zm=arithMean(z); z.forEach(v=>ssW+=Math.pow(v-zm,2));}); const msB=ssB/df1,msW=ssW/df2,F=msW>0?msB/msW:0,fCrit=getFCritical(df1,df2,0.05); return {F,df1,df2,isHomogeneous:F<=fCrit}; }
 function mannWhitney(a,b) { const all=[...a.map(v=>({v,g:0})),...b.map(v=>({v,g:1}))]; all.sort((x,y)=>x.v-y.v); let i=0; const tieGroups=[]; while(i<all.length){ let j=i; while(j<all.length&&all[j].v===all[i].v) j++; const avgRank=(i+j+1)/2; const t=j-i; if(t>1) tieGroups.push(t); for(let m=i;m<j;m++) all[m].rank=avgRank; i=j; } const R1=all.filter(x=>x.g===0).reduce((s,x)=>s+x.rank,0); const n1=a.length,n2=b.length,N=n1+n2; const U1=R1-(n1*(n1+1))/2,U2=n1*n2-U1,U=Math.min(U1,U2); const mu=(n1*n2)/2; let tc=0; tieGroups.forEach(t=>{tc+=(t*t*t-t);}); const sigma=Math.sqrt((n1*n2/12)*((N+1)-tc/(N*(N-1)))); const z=sigma>0?Math.abs((U-mu)/sigma):0; return {U,z,isSig:z>1.96}; }
 function cronbachAlpha(dataMatrix) { const validMatrix = dataMatrix.filter(row => row.every(val => val > 0)); const k = validMatrix[0]?.length || 1; const n = validMatrix.length; if (n < 2 || k < 2) return {alpha:0, isReliable:false, level:'N/A (Data Valid < 2)'}; const itemVar = []; for (let j = 0; j < k; j++) { const col = validMatrix.map(r => r[j]); itemVar.push(sumsq(col) / (n - 1)); } const totalScores = validMatrix.map(r => sum(r)); const totalVar = sumsq(totalScores) / (n - 1); if (totalVar === 0) return {alpha:0, isReliable:false, level:'Varians Nol'}; const alpha = (k / (k - 1)) * (1 - sum(itemVar) / totalVar); let level; if (alpha >= 0.8) level = 'Baik'; else if (alpha >= 0.6) level = 'Diterima'; else level = 'Rendah'; return {alpha: Math.max(0, Math.min(1, alpha)), isReliable: alpha >= 0.6, level}; }
-function pearsonCorrelation(x,y) { const n=Math.min(x.length,y.length); const mx=mean(x.slice(0,n)),my=mean(y.slice(0,n)); let num=0,dx=0,dy=0; for (let i=0;i<n;i++){ const xd=x[i]-mx,yd=y[i]-my; num+=xd*yd; dx+=xd*xd; dy+=yd*yd; } return dx>0&&dy>0?num/Math.sqrt(dx*dy):0; }
+function pearsonCorrelation(x,y) { const n=Math.min(x.length,y.length); if(n<2) return 0; const xs=x.slice(0,n), ys=y.slice(0,n); const mx=xs.reduce((a,b)=>a+b,0)/n, my=ys.reduce((a,b)=>a+b,0)/n; let num=0,dx=0,dy=0; for (let i=0;i<n;i++){ const xd=xs[i]-mx,yd=ys[i]-my; num+=xd*yd; dx+=xd*xd; dy+=yd*yd; } return dx>0&&dy>0?num/Math.sqrt(dx*dy):0; }
 function calculateEffectSize(ssSample,ssTotal,dfBetween,msError) { const etaSquared=ssTotal>0?parseFloat((ssSample/ssTotal).toFixed(3)):0; const omegaSquared=ssTotal>0?parseFloat(Math.max(0,(ssSample-dfBetween*msError)/(ssTotal+msError)).toFixed(3)):0; const interpret=(eta)=>{ if (eta>=0.14) return 'Besar'; if (eta>=0.06) return 'Sedang'; if (eta>=0.01) return 'Kecil'; return 'Sangat Kecil'; }; return {etaSquared,omegaSquared,interpretation:interpret(etaSquared)}; }
 function validateBalancedDesign(matrix,n,k) { let incompleteCount=0; for (let ri=0;ri<n;ri++){ let complete=0; for (let s=0;s<k;s++){ const val=matrix[s][ri]; if (val!==undefined&&val!==null&&!isNaN(val)&&val!=='') complete++; } if (complete!==k) incompleteCount++; } return {balanced:incompleteCount===0,incompletePanelists:incompleteCount}; }
 const getOverallLabel=()=>{ if (activeVariables.includes('overall')) return variableDefs['overall']?.label||(AppConfig.testMode===TestMode.HEDONIK?'Overall Liking':'Overall Intensity'); const last=activeVariables[activeVariables.length-1]; return variableDefs[last]?.label||last; };
 function convertDuncanToSubset(means,sampleNames,duncanGroups) { const k=means.length; const indexed=means.map((m,i)=>({mean:m,name:sampleNames[i],group:duncanGroups[i],index:i})).sort((a,b)=>b.mean-a.mean); const allLetters=Array.from(new Set(indexed.flatMap(item=>item.group.split('')))).sort(); const subsets=[]; const letterToSubsetIndex={}; let subsetIdx=0; allLetters.forEach(letter=>{letterToSubsetIndex[letter]=subsetIdx++;}); for (let i=0;i<subsetIdx;i++) { subsets.push([]); } indexed.forEach(item=>{ const letters=item.group.split(''); letters.forEach(letter=>{ const sIdx=letterToSubsetIndex[letter]; if (sIdx!==undefined) subsets[sIdx].push(item); }); }); subsets.forEach(subset=>{subset.sort((a,b)=>b.mean-a.mean);}); return subsets.filter(s=>s.length>0); }
+function computeDuncanSubsetSig(subsetMeans, msError, nVal, dfError) {
+    let sigVal = 1.000;
+    if (subsetMeans.length > 1 && msError > 0 && dfError > 0 && nVal > 0) {
+        const maxM = Math.max(...subsetMeans);
+        const minM = Math.min(...subsetMeans);
+        const se = Math.sqrt(msError / nVal);
+        if (se <= 0) return 1.000;
+        const q = (maxM - minM) / se;
+        const p = subsetMeans.length;
+        const df = dfError;
+
+        const nCDF = (x) => {
+            let t = 1 / (1 + 0.2316419 * Math.abs(x));
+            let d = 0.3989423 * Math.exp(-x * x / 2);
+            let prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+            return x > 0 ? 1 - prob : prob;
+        };
+
+        let s_sd = 1 / Math.sqrt(2 * df);
+        let s_min = Math.max(0.001, 1 - 6 * s_sd);
+        let s_max = 1 + 6 * s_sd;
+        let ds = (s_max - s_min) / 40;
+        let total_prob = 0;
+        let ln_coef = (df/2) * Math.log(df) - logGamma(df/2) - (df/2 - 1) * Math.log(2);
+
+        for (let si = 0; si <= 40; si++) {
+            let s = s_min + si * ds;
+            let ws = (si === 0 || si === 40) ? 1 : (si % 2 === 1 ? 4 : 2);
+            let fs = Math.exp(ln_coef + (df - 1) * Math.log(s) - (df * s * s / 2));
+            let du = 12 / 60;
+            let inner = 0;
+            for (let uj = 0; uj <= 60; uj++) {
+                let u = -6 + uj * du;
+                let wu = (uj === 0 || uj === 60) ? 1 : (uj % 2 === 1 ? 4 : 2);
+                let pdf = 0.3989422804 * Math.exp(-u * u / 2);
+                let cdf_diff = Math.max(0, nCDF(u + q * s) - nCDF(u));
+                inner += wu * p * pdf * Math.pow(cdf_diff, p - 1);
+            }
+            total_prob += ws * fs * (inner * du / 3);
+        }
+        let pq = total_prob * ds / 3;
+        pq = Math.max(0, Math.min(1, pq));
+        sigVal = 1 - Math.pow(pq, 1 / (p - 1));
+    }
+    return sigVal;
+}
 function renderDuncanSPSSStyle(anovaResults, sampleNames, nPerSample) { 
     if (!anovaResults || Object.keys(anovaResults).length === 0) return ''; 
     let html = ''; 
@@ -3637,7 +4145,7 @@ function renderDuncanSPSSStyle(anovaResults, sampleNames, nPerSample) {
         const matrix = sortedSamples.map(sample => { 
             const row = {}; 
             subsets.forEach((subset, idx) => { 
-                const inSubset = subset.some(s => s.name === sample.name); 
+                const inSubset = subset.some(s => s.index === sample.originalIndex); 
                 row[idx + 1] = inSubset ? sample.mean.toFixed(2) : ''; 
             }); 
             return { ...sample, ...row }; 
@@ -3689,56 +4197,7 @@ function renderDuncanSPSSStyle(anovaResults, sampleNames, nPerSample) {
        html += `<tr class="sig-row"><td class="product-cell">Sig.</td><td class="n-cell"></td><td style="background: #f8f9fa;"></td>`; 
 for (let i = 1; i <= numSubsets; i++) { 
     const subsetMeans = matrix.map(r => r[i]).filter(val => val !== '').map(Number);
-    let sigVal = 1.000;
-    
-    if (subsetMeans.length > 1) {
-        const maxM = Math.max(...subsetMeans);
-        const minM = Math.min(...subsetMeans);
-        const se = Math.sqrt(result.msError / (result.n || nPerSample));
-        const q = (maxM - minM) / se;
-        const p = subsetMeans.length;
-        const df = result.dfError;
-        
-        // --- Algoritma Exact IBM SPSS: Studentized Range CDF & Duncan Step-Down ---
-        const nCDF = (x) => {
-            let t = 1 / (1 + 0.2316419 * Math.abs(x));
-            let d = 0.3989423 * Math.exp(-x * x / 2);
-            let prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-            return x > 0 ? 1 - prob : prob;
-        };
-        
-        let s_sd = 1 / Math.sqrt(2 * df);
-        let s_min = Math.max(0.001, 1 - 6 * s_sd);
-        let s_max = 1 + 6 * s_sd;
-        let ds = (s_max - s_min) / 40;
-        let total_prob = 0;
-        let ln_coef = (df/2) * Math.log(df) - logGamma(df/2) - (df/2 - 1) * Math.log(2);
-
-        // Simulasi Kalkulus Integrasi (Simpson's 1/3 Rule)
-        for (let si = 0; si <= 40; si++) {
-            let s = s_min + si * ds;
-            let ws = (si === 0 || si === 40) ? 1 : (si % 2 === 1 ? 4 : 2);
-            let fs = Math.exp(ln_coef + (df - 1) * Math.log(s) - (df * s * s / 2));
-            
-            let du = 12 / 60; 
-            let inner = 0;
-            for (let uj = 0; uj <= 60; uj++) {
-                let u = -6 + uj * du;
-                let wu = (uj === 0 || uj === 60) ? 1 : (uj % 2 === 1 ? 4 : 2);
-                let pdf = 0.3989422804 * Math.exp(-u * u / 2);
-                let cdf_diff = Math.max(0, nCDF(u + q * s) - nCDF(u));
-                // CORE FIX: Penambahan faktor pengali 'p' pada formula urutan probabilitas
-                inner += wu * p * pdf * Math.pow(cdf_diff, p - 1);
-            }
-            total_prob += ws * fs * (inner * du / 3);
-        }
-        let pq = total_prob * ds / 3;
-        pq = Math.max(0, Math.min(1, pq));
-        
-        // Penyesuaian Duncan Signifikansi
-        sigVal = 1 - Math.pow(pq, 1 / (p - 1));
-    }
-    
+    const sigVal = computeDuncanSubsetSig(subsetMeans, result.msError, result.n || nPerSample, result.dfError);
     html += `<td class="sig-cell">${sigVal.toFixed(3)}</td>`; 
 } 
 html += `<td style="background: #e8ecf1;"></td></tr></table></div>`;
@@ -3779,9 +4238,9 @@ function runQCAnalysis() {
     applySampleNames();
     const n = dataRows.length, k = numSamples;
     const pk = activeVariables, sl = getActiveSL();
-    const targetVal = targetConfig.numericTarget || 5.0; // default target
+    const rawTarget = (typeof targetConfig.numericTarget === 'number' && !isNaN(targetConfig.numericTarget) && targetConfig.numericTarget > 0) ? targetConfig.numericTarget : 5.0;
+    const targetVal = Math.min(getActiveScale()?.points || 5, Math.max(1, rawTarget));
     const spiderMeanData = {};
-    const scale = getActiveScale();
 
     addOutputSection('📋 Informasi Data (QC Mode)', `<table class="output-table"><tr><td style="text-align:left;"><b>Panelis (n)</b></td><td>${n}</td></tr><tr><td style="text-align:left;"><b>Sampel</b></td><td>${escapeHtml(sampleNames[0])}</td></tr><tr><td style="text-align:left;"><b>Jenis Uji</b></td><td><b>QC (Single Evaluation)</b></td></tr><tr><td style="text-align:left;"><b>Target (Gold Standard)</b></td><td><b>${targetVal}</b></td></tr></table>`, false);
 
@@ -3848,12 +4307,12 @@ function runQCAnalysis() {
     
     requestAnimationFrame(() => drawSpiderChart(spId, spiderSamplesData, spiderLabels, [sampleNames[0], 'Target']));
     
-    lastAnalysisResults = { spiderData: spiderMeanData, spiderLabels: spiderLabels, isQC: true };
+    lastAnalysisResults = { spiderData: spiderMeanData, spiderLabels: spiderLabels, isQC: true, numSamples: 1, sampleNames: [sampleNames[0]], targetVal, activeVariables: [...activeVariables] };
 }
 function runCore(isGold) {
     const n = dataRows.length, k = numSamples;
     const pk = activeVariables, sl = getActiveSL();
-    const anovaResults = {}, friedResults = {}, normalityResults = {}, leveneResults = {}, cronResults = {};
+    const anovaResults = {}, friedResults = {}, normalityResults = {}, leveneResults = {}, cronResults = {}, mannWhitneyResults = {}, spearmanResults = {};
     const { ranking: prefRanking } = calculatePreferenceRanking();
     const spiderMeanData = {};
     const overallKey = activeVariables.includes('overall') ? 'overall' : activeVariables[activeVariables.length-1];
@@ -3861,6 +4320,7 @@ function runCore(isGold) {
     const modelName = isGold ? 'Two-Way ANOVA RCBD' : 'One-Way ANOVA';
     const dfBetween = k-1;
     let useFriedmanFallback = false;
+    let balCheck = { balanced: true, incompletePanelists: 0 };
     const scale = getActiveScale();
     const modeLabel = getModeLabel();
     const testDesc = scale.testDescription;
@@ -3881,14 +4341,14 @@ function runCore(isGold) {
         levHTML += '</table>';
         addOutputSection('📊 Uji Homogenitas — Levene', levHTML, true);
         
-        const matrix = []; for (let s = 1; s <= k; s++) matrix.push(getSampleData(s).map(x => x[pk[0]])); const balCheck = validateBalancedDesign(matrix, n, k);
+        const matrix = []; for (let s = 1; s <= k; s++) matrix.push(getSampleData(s).map(x => x[pk[0]])); balCheck = validateBalancedDesign(matrix, n, k);
         if (!balCheck.balanced) { addOutputSection('⚠️ Peringatan', `<div class="warning-box">Data tidak balanced: <b>${balCheck.incompletePanelists}</b> panelis missing value.</div>`, true); }
-        const allNormal = Object.values(lastAnalysisResults.normalityResults || {}).flat().every(x => x.isNormal); const allHomogen = Object.values(lastAnalysisResults.leveneResults || {}).every(x => x.isHomogeneous);
+        const allNormal = Object.values(normalityResults || {}).flat().every(x => x.isNormal); const allHomogen = Object.values(leveneResults || {}).every(x => x.isHomogeneous);
         if (!allNormal || !allHomogen) { useFriedmanFallback = true; addOutputSection('⚡ Auto-Fallback', '<div class="warning-box">Asumsi parametrik tidak terpenuhi. <b>Friedman Test</b> digunakan sebagai acuan utama.</div>', true); }
     }
 
     let descHTML = '<table class="output-table"><tr><th></th><th></th><th>N</th><th>Mean</th><th>Std. Dev</th><th>Std. Error</th><th colspan="2">95% CI</th><th>Min</th><th>Max</th></tr><tr><th></th><th></th><th></th><th></th><th></th><th></th><th>Lower</th><th>Upper</th><th></th><th></th></tr>';
-    pk.forEach((p, pi) => { descHTML += `<tr style="background:#e8ecf1;font-weight:600;"><td colspan="10" style="text-align:left;"><b>${escapeHtml(sl[pi])}</b></td></tr>`; spiderMeanData[sl[pi]] = []; for (let s = 1; s <= k; s++) { const data = getSampleData(s).map(x => x[p]).filter(v => v>0); const nn = data.length, m = mean(data), sd = stdDev(data), se = sd / Math.sqrt(nn); const tVal = getTCritical(Math.max(1, nn-1), 0.05), ci = tVal * se; spiderMeanData[sl[pi]].push(m); descHTML += `<tr><td></td><td style="text-align:left;">${escapeHtml(sampleNames[s-1])}</td><td>${nn}</td><td><b>${m.toFixed(2)}</b></td><td>${sd.toFixed(3)}</td><td>${se.toFixed(3)}</td><td>${(m-ci).toFixed(2)}</td><td>${(m+ci).toFixed(2)}</td><td>${data.length>0?Math.min(...data):'—'}</td><td>${data.length>0?Math.max(...data):'—'}</td></tr>`; } });
+    pk.forEach((p, pi) => { descHTML += `<tr style="background:#e8ecf1;font-weight:600;"><td colspan="10" style="text-align:left;"><b>${escapeHtml(sl[pi])}</b></td></tr>`; spiderMeanData[sl[pi]] = []; for (let s = 1; s <= k; s++) { const data = getSampleData(s).map(x => x[p]).filter(v => v>0); const nn = data.length, m = mean(data), sd = stdDev(data), se = nn > 0 ? sd / Math.sqrt(nn) : 0; const tVal = nn > 1 ? getTCritical(nn-1, 0.05) : 0, ci = tVal * se; spiderMeanData[sl[pi]].push(m); descHTML += `<tr><td></td><td style="text-align:left;">${escapeHtml(sampleNames[s-1])}</td><td>${nn}</td><td><b>${m.toFixed(2)}</b></td><td>${sd.toFixed(3)}</td><td>${se.toFixed(3)}</td><td>${(m-ci).toFixed(2)}</td><td>${(m+ci).toFixed(2)}</td><td>${data.length>0?Math.min(...data):'—'}</td><td>${data.length>0?Math.max(...data):'—'}</td></tr>`; } });
     descHTML += '</table>';
     addOutputSection('📊 Descriptive Statistics', descHTML, isGold);
 
@@ -4058,7 +4518,7 @@ function runCore(isGold) {
     }
 
     let prefHTML = '<table class="output-table"><tr><th>Rangking</th><th>Kode</th><th>Deskripsi</th><th>Total Poin</th><th>Rata-rata Poin</th><th>Persentase Poin</th></tr>';
-    prefRanking.forEach(r => { prefHTML += `<tr class="${getRankClass(r.rank)}"><td>${getRankBadge(r.rank)}</td><td><b>Kode ${getColLetter((sampleNames.indexOf(r.name) - 1)+1)}</b></td><td>${escapeHtml(r.name)}</td><td>${r.score}</td><td>${r.average.toFixed(2)}</td><td><b>${r.percentage.toFixed(1)}%</b></td></tr>`; });
+    prefRanking.forEach(r => { const kodeIdx = r.idx ?? sampleNames.indexOf(r.name); prefHTML += `<tr class="${getRankClass(r.rank)}"><td>${getRankBadge(r.rank)}</td><td><b>Kode ${getColLetter(kodeIdx >= 0 ? kodeIdx : 0)}</b></td><td>${escapeHtml(r.name)}</td><td>${r.score}</td><td>${r.average.toFixed(2)}</td><td><b>${r.percentage.toFixed(1)}%</b></td></tr>`; });
     prefHTML += '</table>';
     addOutputSection('🏆 Preferensi Panelis', prefHTML, isGold);
 
@@ -4067,7 +4527,8 @@ function runCore(isGold) {
             let mwHTML = '<table class="output-table"><tr><th>Atribut</th><th>Mann-Whitney U</th><th>z</th><th>Sig.</th></tr>'; 
             pk.forEach((p, pi) => { 
                 const dA = getSampleData(1).map(x => x[p]).filter(v => v>0), dB = getSampleData(2).map(x => x[p]).filter(v => v>0); 
-                const mw = mannWhitney(dA, dB); 
+                const mw = mannWhitney(dA, dB);
+                mannWhitneyResults[sl[pi]] = mw;
                 mwHTML += `<tr><td style="text-align:left;">${escapeHtml(sl[pi])}</td><td><b>${mw.U.toFixed(1)}</b></td><td>${mw.z.toFixed(3)}</td><td class="${mw.isSig?'sig-yes':'sig-no'}">${mw.isSig?'<0.05':'>0.05'}</td></tr>`; 
             }); 
             mwHTML += '</table>'; 
@@ -4088,21 +4549,28 @@ function runCore(isGold) {
         cronHTML += '</table>';
         addOutputSection('📊 Reliabilitas — Cronbach\'s Alpha', cronHTML, true);
         
-        const allOverall = [], allAttr = {};
-        pk.filter(p => p !== overallKey).forEach(p => allAttr[p] = []); 
+        const pairedSpearman = {};
+        pk.filter(p => p !== overallKey).forEach(p => { pairedSpearman[p] = { x: [], y: [] }; }); 
         for (let s = 1; s <= k; s++) { 
             const d = getSampleData(s); 
             d.forEach(x => { 
                 if (x[overallKey] > 0) { 
-                    allOverall.push(x[overallKey]); 
-                    pk.filter(p => p !== overallKey).forEach(p => allAttr[p].push(x[p] || 0)); 
+                    pk.filter(p => p !== overallKey).forEach(p => {
+                        if (x[p] > 0) {
+                            pairedSpearman[p].x.push(x[overallKey]);
+                            pairedSpearman[p].y.push(x[p]);
+                        }
+                    }); 
                 } 
             }); 
         }
         let corrHTML = '<table class="output-table"><tr><th>Atribut vs ' + escapeHtml(overallLabel) + '</th><th>Spearman (rho)</th><th>Kekuatan</th></tr>';
-        pk.filter(p => p !== overallKey).forEach((p, pi) => { 
-            const pr = spearmanCorrelation(allOverall, allAttr[p]); 
-            corrHTML += `<tr><td style="text-align:left;">${escapeHtml(variableDefs[p]?.label||p)}</td><td><b>${pr.toFixed(3)}</b></td><td>${Math.abs(pr)>=0.7?'Kuat':Math.abs(pr)>=0.4?'Sedang':'Lemah'}</td></tr>`; 
+        pk.filter(p => p !== overallKey).forEach((p) => { 
+            const pr = spearmanCorrelation(pairedSpearman[p].x, pairedSpearman[p].y);
+            const strength = Math.abs(pr)>=0.7?'Kuat':Math.abs(pr)>=0.4?'Sedang':'Lemah';
+            const attrLbl = variableDefs[p]?.label || p;
+            spearmanResults[attrLbl] = { rho: pr, strength };
+            corrHTML += `<tr><td style="text-align:left;">${escapeHtml(attrLbl)}</td><td><b>${pr.toFixed(3)}</b></td><td>${strength}</td></tr>`; 
         });
         corrHTML += '</table>';
         addOutputSection('📈 Korelasi dengan ' + escapeHtml(overallLabel), corrHTML, true);
@@ -4124,21 +4592,25 @@ function runCore(isGold) {
         anovaResults, friedResults, sigResults, analysisMode: AppConfig.testMode,
         spiderData: spiderMeanData,
         spiderLabels: pk.map(p => variableDefs[p]?.label || p),
-        normalityResults, leveneResults, cronResults,
+        normalityResults, leveneResults, cronResults, mannWhitneyResults, spearmanResults,
+        useFriedmanFallback, isBalanced: balCheck.balanced, incompletePanelists: balCheck.incompletePanelists,
+        overallLabel,
         isGold, numSamples, sampleNames: [...sampleNames],
         activeVariables: [...activeVariables], variableDefs: JSON.parse(JSON.stringify(variableDefs))
     };
 
-    const sigAttrs = Object.entries(anovaResults).filter(([, v]) => v.sig).map(([k]) => k);
-    const nonSigAttrs = Object.entries(anovaResults).filter(([, v]) => !v.sig).map(([k]) => k);
+    const isAttrSig = (attr) => useFriedmanFallback ? (friedResults[attr]?.isSig ?? anovaResults[attr]?.sig ?? false) : (anovaResults[attr]?.sig ?? false);
+    const sigAttrs = Object.keys(anovaResults).filter(attr => isAttrSig(attr));
+    const nonSigAttrs = Object.keys(anovaResults).filter(attr => !isAttrSig(attr));
     const winner = prefRanking[0], second = prefRanking.length > 1 ? prefRanking[1] : null;
     const isTwoSamples = k === 2;
-    const isTie5050 = isTwoSamples && prefRanking.length >= 2 && (prefRanking[0].score === prefRanking[1].score || Math.abs(prefRanking[0].percentage - prefRanking[1].percentage) < 0.05);
+    const hasPrefData = prefRanking.length > 0 && prefRanking[0].score > 0;
+    const isTie5050 = isTwoSamples && hasPrefData && prefRanking.length >= 2 && (prefRanking[0].score === prefRanking[1].score || Math.abs(prefRanking[0].percentage - prefRanking[1].percentage) < 0.05);
     const conclusionTitle = AppConfig.testMode === TestMode.HEDONIK ? '📝 KESIMPULAN & MAKNA BISNIS HEDONIK' : '📝 KESIMPULAN & MAKNA BISNIS DESKRIPTIF';
 
     let concHTML = `<div class="conclusion-box${isGold?' gold':''}"><h4>${conclusionTitle}</h4>`;
     
-    const winnerName = winner ? escapeHtml(winner.name) : "Tidak ada pemenang dominan";
+    const winnerName = (hasPrefData && winner) ? escapeHtml(winner.name) : "Tidak ada pemenang dominan";
     const sigAttrNames = sigAttrs.length > 0 ? sigAttrs.map(s => escapeHtml(s)).join(', ') : 'Tidak ada';
 
     // 0. Ringkasan Eksekutif
@@ -4162,7 +4634,9 @@ function runCore(isGold) {
     // 1. Kesimpulan Cepat
     concHTML += `<div style="margin-bottom: 24px;">`;
     concHTML += `<h5 style="color: #1a3a5c; border-bottom: 1px solid #e0e0e0; padding-bottom: 8px; margin-bottom: 12px; font-weight: bold;">### 1. Kesimpulan Cepat</h5>`;
-    if (isTie5050) {
+    if (!hasPrefData) {
+        concHTML += `<p style="line-height: 1.6; margin: 0;">${sigAttrs.length > 0 ? `Panelis berhasil membedakan kualitas antar sampel secara nyata pada atribut <b>${sigAttrNames}</b>. Namun data preferensi panelis belum diisi pada kolom PREFERENSI sehingga peringkat preferensi keseluruhan belum dapat ditentukan.` : `Panelis menganggap semua sampel yang diuji terasa setara secara statistik karena tidak ada atribut yang berbeda nyata, dan data preferensi panelis pada kolom PREFERENSI belum diisi.`}</p>`;
+    } else if (isTie5050) {
         concHTML += `<p style="line-height: 1.6; margin: 0;">${sigAttrs.length > 0 ? `Panelis berhasil membedakan kualitas antar sampel secara nyata pada atribut <b>${sigAttrNames}</b>. Namun secara preferensi keseluruhan, kedua sampel (<b>${escapeHtml(prefRanking[0].name)}</b> dan <b>${escapeHtml(prefRanking[1].name)}</b>) memperoleh hasil yang <b>berimbang sempurna (50% : 50%)</b> tanpa ada sampel yang lebih unggul.` : `Panelis menganggap kedua sampel yang diuji terasa setara secara statistik karena tidak ada atribut yang berbeda nyata, dan secara preferensi keseluruhan kedua sampel (<b>${escapeHtml(prefRanking[0].name)}</b> dan <b>${escapeHtml(prefRanking[1].name)}</b>) juga berimbang sempurna (50% : 50%).`}</p>`;
     } else if (sigAttrs.length > 0) {
         let isHedonik = AppConfig.testMode === TestMode.HEDONIK;
@@ -4183,12 +4657,18 @@ function runCore(isGold) {
     concHTML += `<div style="margin-bottom: 24px;">`;
     concHTML += `<h5 style="color: #1a3a5c; border-bottom: 1px solid #e0e0e0; padding-bottom: 8px; margin-bottom: 12px; font-weight: bold;">### 2. Penjelasan Detail</h5><ul style="line-height: 1.6; padding-left: 20px; margin: 0;">`;
     if (sigAttrs.length > 0) {
-        concHTML += `<li style="margin-bottom: 8px;"><b>Keunggulan Profil:</b> Pada atribut ${sigAttrNames}, perbedaan profil sensoris antar sampel terasa nyata. <b>${winnerName}</b> (atau sampel unggulan lainnya di tiap atribut) mencatatkan skor rata-rata yang lebih tinggi pada aspek ini.</li>`;
+        if (isTie5050 || !hasPrefData) {
+            concHTML += `<li style="margin-bottom: 8px;"><b>Keunggulan Profil:</b> Pada atribut ${sigAttrNames}, perbedaan profil sensoris antar sampel terasa nyata. Sampel unggulan di tiap atribut mencatatkan skor rata-rata yang ${isTwoSamples ? 'lebih tinggi' : 'paling unggul'} pada aspek ini.</li>`;
+        } else {
+            concHTML += `<li style="margin-bottom: 8px;"><b>Keunggulan Profil:</b> Pada atribut ${sigAttrNames}, perbedaan profil sensoris antar sampel terasa nyata. <b>${winnerName}</b> (atau sampel unggulan lainnya di tiap atribut) mencatatkan skor rata-rata yang ${isTwoSamples ? 'lebih tinggi' : 'paling unggul'} pada aspek ini.</li>`;
+        }
     }
     if (nonSigAttrs.length > 0) {
         concHTML += `<li style="margin-bottom: 8px;"><b>Kemiripan Atribut:</b> Pada atribut ${nonSigAttrs.map(s => escapeHtml(s)).join(', ')}, panelis menganggap semua sampel terasa serupa atau sulit dibedakan. Formulasi antar sampel tidak menghasilkan <i>gap</i> kualitas yang mencolok pada aspek ini.</li>`;
     }
-    if (isTie5050) {
+    if (!hasPrefData) {
+        concHTML += `<li style="margin-bottom: 8px;"><b>Preferensi Panelis:</b> Data preferensi panelis pada kolom PREFERENSI masih kosong (total 0 poin), sehingga peringkat pilihan panelis belum tersedia.</li>`;
+    } else if (isTie5050) {
         concHTML += `<li style="margin-bottom: 8px;"><b>Hasil Preferensi (Seimbang 50:50):</b> Berdasarkan metode pembobotan <i>Borda Count</i>, kedua sampel (<b>${escapeHtml(prefRanking[0].name)}</b> dan <b>${escapeHtml(prefRanking[1].name)}</b>) memperoleh persentase preferensi yang <b>berimbang sempurna (masing-masing 50.0% atau ${prefRanking[0].score} poin)</b>. Responden panelis terbagi secara merata dalam menentukan pilihannya sehingga tidak ada sampel yang lebih unggul secara dominan.</li>`;
     } else if (winner) {
         if (isTwoSamples) {
@@ -4210,6 +4690,9 @@ function runCore(isGold) {
     concHTML += `<h5 style="color: #1a3a5c; border-bottom: 1px solid #e0e0e0; padding-bottom: 8px; margin-bottom: 12px; font-weight: bold;">### 3. Bukti Statistik</h5><ul style="line-height: 1.6; padding-left: 20px; margin: 0;">`;
     if (sigAttrs.length > 0) {
         let statsStr = sigAttrs.map(attr => {
+            if (useFriedmanFallback && friedResults[attr]) {
+                return `<b>${escapeHtml(attr)}</b> (Friedman χ² = ${friedResults[attr].chi2.toFixed(3)}, p < 0.05)`;
+            }
             const ar = anovaResults[attr];
             return `<b>${escapeHtml(attr)}</b> (p = ${ar.pValue.toFixed(4)})`;
         }).join(', ');
@@ -4224,6 +4707,9 @@ function runCore(isGold) {
     }
     if (nonSigAttrs.length > 0) {
         let statsStr = nonSigAttrs.map(attr => {
+            if (useFriedmanFallback && friedResults[attr]) {
+                return `<b>${escapeHtml(attr)}</b> (Friedman χ² = ${friedResults[attr].chi2.toFixed(3)}, p ≥ 0.05)`;
+            }
             const ar = anovaResults[attr];
             return `<b>${escapeHtml(attr)}</b> (p = ${ar.pValue.toFixed(4)})`;
         }).join(', ');
@@ -4234,7 +4720,9 @@ function runCore(isGold) {
     // 4. Implikasi & Rekomendasi Langkah
     concHTML += `<div style="margin-bottom: 24px;">`;
     concHTML += `<h5 style="color: #1a3a5c; border-bottom: 1px solid #e0e0e0; padding-bottom: 8px; margin-bottom: 12px; font-weight: bold;">### 4. Implikasi & Rekomendasi Langkah</h5><ul style="line-height: 1.6; padding-left: 20px; margin: 0;">`;
-    if (isTie5050) {
+    if (!hasPrefData) {
+        concHTML += `<li style="margin-bottom: 8px;"><b>Kelengkapan Data Preferensi:</b> Data preferensi panelis (PREFERENSI) belum diisi. Lengkapi data ranking preferensi panelis atau gunakan hasil profil rata-rata atribut sebagai dasar keputusan produksi.</li>`;
+    } else if (isTie5050) {
         concHTML += `<li style="margin-bottom: 8px;"><b>Tindak Lanjut Produksi (Preferensi Seimbang):</b> Karena preferensi panelis berimbang sempurna (50% : 50%) antara <b>${escapeHtml(prefRanking[0].name)}</b> dan <b>${escapeHtml(prefRanking[1].name)}</b>, kedua formulasi terbukti memiliki daya tarik yang sama kuat. Keputusan pemilihan formula untuk dilanjutkan ke produksi massal (<i>scale-up</i>) dapat difokuskan pada pertimbangan efisiensi biaya (<i>COGS</i>), kemudahan proses pengolahan, atau stabilitas pasokan bahan baku di pabrik.</li>`;
         concHTML += `<li style="margin-bottom: 8px;"><b>Fleksibilitas Formulasi:</b> Kedua formulasi dapat saling melengkapi sebagai alternatif substitusi yang aman tanpa mengorbankan kepuasan konsumen.</li>`;
     } else if (winner) {
@@ -4277,11 +4765,11 @@ function runCore(isGold) {
             }
             const es = calculateEffectSize(r.ssSample, r.ssTotal, r.dfBetween, r.msError);
             let isHedonikMakna = AppConfig.testMode === TestMode.HEDONIK;
-            let makna = `Terdapat perbedaan persepsi yang terukur pada profil ${attr.toLowerCase()} antar sampel. Sampel ${maxSample} mencatat ${isHedonikMakna ? 'tingkat kesukaan' : 'intensitas'} ${isTwoSamples ? '<b>lebih tinggi</b>' : 'tertinggi'} dengan skor rata-rata ${maxMean.toFixed(2)}. `;
+            let makna = `Terdapat perbedaan persepsi yang terukur pada profil ${escapeHtml(attr.toLowerCase())} antar sampel. Sampel ${escapeHtml(maxSample)} mencatat ${isHedonikMakna ? 'tingkat kesukaan' : 'intensitas'} ${isTwoSamples ? '<b>lebih tinggi</b>' : 'tertinggi'} dengan skor rata-rata ${maxMean.toFixed(2)}. `;
             if (es.etaSquared >= 0.14) {
                 makna += `Karakteristik ini memiliki pengaruh yang kuat (pengaruh besar). Jika produk ini dipasarkan, konsumen berpotensi tinggi untuk secara langsung menyadari keunggulan tersebut.`;
             } else if (es.etaSquared >= 0.06) {
-                makna += `Karakteristik ini memiliki pengaruh tingkat menengah (pengaruh sedang) dan dapat difungsikan sebagai nilai tambah pembeda bagi Sampel ${maxSample} dibandingkan sampel lainnya.`;
+                makna += `Karakteristik ini memiliki pengaruh tingkat menengah (pengaruh sedang) dan dapat difungsikan sebagai nilai tambah pembeda bagi Sampel ${escapeHtml(maxSample)} dibandingkan sampel lainnya.`;
             } else {
                 makna += `Meskipun terdapat perbedaan secara statistik, ukuran pengaruhnya tergolong kecil, sehingga selisih kualitas tersebut mungkin kurang disadari secara praktis oleh konsumen awam.`;
             }
@@ -4298,9 +4786,9 @@ function runCore(isGold) {
             const otherPctGroup = nPercentsData.filter(x => x.pct !== nPercentsData[0].pct);
             let isHedonik = AppConfig.testMode === TestMode.HEDONIK;
             let pctTextLabel = isHedonik ? (isTwoSamples ? "tingkat penerimaan lebih tinggi" : "tingkat penerimaan tertinggi") : (isTwoSamples ? "proporsi intensitas lebih tinggi" : "proporsi intensitas tinggi tertinggi");
-            let pctText = `${topPctGroup.map(x => x.name).join(' dan ')} mencapai ${pctTextLabel} sebesar ${nPercentsData[0].pct.toFixed(0)}%`;
+            let pctText = `${topPctGroup.map(x => escapeHtml(x.name)).join(' dan ')} mencapai ${pctTextLabel} sebesar ${nPercentsData[0].pct.toFixed(0)}%`;
             if (otherPctGroup.length > 0) {
-                pctText += `, diikuti oleh ` + otherPctGroup.map(x => `${x.name} (${x.pct.toFixed(0)}%)`).join(', ');
+                pctText += `, diikuti oleh ` + otherPctGroup.map(x => `${escapeHtml(x.name)} (${x.pct.toFixed(0)}%)`).join(', ');
             }
             pctText += `.`;
             
@@ -4355,8 +4843,8 @@ function runCore(isGold) {
     concHTML += `<h6 style="color: #004085; background: #cce5ff; padding: 5px; margin: 10px 0 5px 0;">🎯 Rekomendasi Strategis dan Implikasi Manajerial</h6>`;
     concHTML += `<table class="output-table" style="text-align: left; margin-bottom: 15px;">`;
     
-    let bestSample = { name: winner ? winner.name : sampleNames[0], avg: winner ? winner.average : 0, percentage: winner ? winner.percentage : 0 };
-    let secondSample = { name: second ? second.name : (sampleNames.length > 1 ? sampleNames[1] : ''), percentage: second ? second.percentage : 0 };
+    let bestSample = { name: (hasPrefData && winner) ? winner.name : sampleNames[0], avg: (hasPrefData && winner) ? winner.average : 0, percentage: (hasPrefData && winner) ? winner.percentage : 0 };
+    let secondSample = { name: (hasPrefData && second) ? second.name : (sampleNames.length > 1 ? sampleNames[1] : ''), percentage: (hasPrefData && second) ? second.percentage : 0 };
     
     // Most varied attr
     const attrVariances = pk.map((p, ai) => {
@@ -4374,7 +4862,9 @@ function runCore(isGold) {
     const lowestAttr = attrVariances.length > 0 ? [...attrVariances].reverse()[0] : null;
 
     let isHedonik = AppConfig.testMode === TestMode.HEDONIK;
-    if (isTie5050) {
+    if (!hasPrefData) {
+        concHTML += `<tr><td style="font-weight:bold; width: 25%; text-align:left;">📋 Kelengkapan Data Preferensi</td><td style="text-align:left;">Kolom <code>PREFERENSI</code> panelis belum terisi. Lengkapi data peringkat preferensi untuk mendapatkan rekomendasi prioritas produksi berbasis pilihan panelis.</td></tr>`;
+    } else if (isTie5050) {
         concHTML += `<tr><td style="font-weight:bold; width: 25%; text-align:left;">⚖️ Keputusan Produksi (Preferensi Seimbang 50:50)</td><td style="text-align:left;">Mengingat preferensi panelis berimbang sempurna (50% : 50%) antara <b>${escapeHtml(prefRanking[0].name)}</b> dan <b>${escapeHtml(prefRanking[1].name)}</b> dengan masing-masing ${prefRanking[0].percentage.toFixed(1)}% (${prefRanking[0].score} poin), kedua formulasi terbukti memiliki penerimaan yang setara di mata konsumen tanpa ada sampel yang lebih unggul. Pemilihan formula untuk produksi massal (<i>scale-up</i>) dapat diputuskan berdasarkan pertimbangan efisiensi biaya pokok produksi (<i>COGS</i>), ketersediaan bahan baku, atau kemudahan pengolahan pabrik.</td></tr>`;
         concHTML += `<tr><td style="font-weight:bold; text-align:left;">🔄 Fleksibilitas Formulasi (Substitusi Saling Menggantikan)</td><td style="text-align:left;">Kedua formula (<b>${escapeHtml(prefRanking[0].name)}</b> dan <b>${escapeHtml(prefRanking[1].name)}</b>) dapat saling difungsikan sebagai formulasi utama maupun alternatif cadangan dengan risiko perubahan penerimaan pasar yang minimal.</td></tr>`;
     } else if (isTwoSamples) {
@@ -4442,7 +4932,7 @@ async function exportProject(){
     updateStatus('✅ Project disimpan');
     showToast('💾 Berkas proyek (.json) berhasil disimpan.', 'success');
 }
-async function loadProjectFile(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=async (ev)=>{try{const s=JSON.parse(ev.target.result);if(s.dataRows){dataRows=s.dataRows;numSamples=s.numSamples||numSamples;sampleNames=s.sampleNames||sampleNames;dataColumns=s.dataColumns||dataColumns;variableDefs=s.variableDefs||variableDefs;activeVariables=s.activeVariables||activeVariables;if(s.testMode)AppConfig.testMode=s.testMode;if(s.projectName)setProjectName(s.projectName);if(s.targetConfig)targetConfig=s.targetConfig;const i=document.getElementById('modeIndicator');if(i){i.className=`mode-indicator ${AppConfig.testMode}`;i.textContent=AppConfig.testMode.toUpperCase();}document.getElementById('btnToggleMode').textContent=`🔄 Mode: ${getModeLabel()}`;saveState();initTable();renderSampleNameInputs();updateStatus(`✅ Project dimuat (${dataRows.length} panelis)`);showToast(`📁 Proyek berhasil dimuat (${dataRows.length} panelis).`, 'success');}else{await customAlert('Format berkas proyek tidak valid!');}}catch(err){await customAlert('Gagal: '+err.message);}e.target.value='';};r.readAsText(f);}
+async function loadProjectFile(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=async (ev)=>{try{const s=JSON.parse(ev.target.result);if(s.dataRows){dataRows=s.dataRows;numSamples=Math.min(5,Math.max(1,parseInt(s.numSamples)||numSamples));sampleNames=(Array.isArray(s.sampleNames)?s.sampleNames:sampleNames).slice(0,numSamples);while(sampleNames.length<numSamples)sampleNames.push('Sampel '+getColLetter(sampleNames.length));dataColumns=s.dataColumns||dataColumns;variableDefs=s.variableDefs||variableDefs;activeVariables=s.activeVariables||activeVariables;if(s.testMode)AppConfig.testMode=s.testMode;setProjectName(s.projectName||'');if(s.targetConfig)targetConfig=s.targetConfig;const i=document.getElementById('modeIndicator');if(i){i.className=`mode-indicator ${AppConfig.testMode}`;i.textContent=AppConfig.testMode.toUpperCase();}document.getElementById('btnToggleMode').textContent=`🔄 Mode: ${getModeLabel()}`;saveState();initTable();clearOutput();renderSampleNameInputs();updateStatus(`✅ Project dimuat (${dataRows.length} panelis)`);showToast(`📁 Proyek berhasil dimuat (${dataRows.length} panelis).`, 'success');}else{await customAlert('Format berkas proyek tidak valid!');}}catch(err){await customAlert('Gagal: '+err.message);}e.target.value='';};r.readAsText(f);}
 function initResizer() {
   const resizer = document.getElementById('panelResizer');
   const leftPanel = document.getElementById('outputPanel');
@@ -4538,7 +5028,7 @@ function sendQuickReply(text) {
   sendChatMessage();
 }
 
-function renderChatMessage(content, role) {
+function renderChatMessage(content, role, allowHtml = false) {
   const chatMessages = document.getElementById('chat-messages');
   const msgDiv = document.createElement('div');
   msgDiv.className = 'flex gap-2 w-full ' + (role === 'user' ? 'justify-end' : 'justify-start');
@@ -4546,7 +5036,8 @@ function renderChatMessage(content, role) {
   // Format very basic markdown
   let formattedContent = content;
   if (role === 'model') {
-    formattedContent = formattedContent
+    const safeBase = allowHtml ? formattedContent : escapeHtml(formattedContent);
+    formattedContent = safeBase
       .replace(/\n/g, '<br>')
       .replace(/\*\*(.*?)\*\*/g, '<b>$1</b>')
       .replace(/\*(.*?)\*/g, '<i>$1</i>')
@@ -4569,6 +5060,103 @@ function renderChatMessage(content, role) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
+function explainLastAnalysisSystematic() {
+  if (!lastAnalysisResults) {
+    const emptyMsg = `Belum ada hasil analisis yang tersedia untuk dibaca.\n\nLangkah berikutnya:\n1. Pastikan tabel data panelis sudah terisi.\n2. Klik **🚀 Lengkap** atau **🏆 Profesional** untuk menjalankan perhitungan.\n\n<div class="flex gap-2 mt-2"><button onclick="runAnalysisWithAssumptionCheck(false)" class="flex-1 px-2 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-[10px] font-bold">🚀 LENGKAP</button><button onclick="runAnalysisWithAssumptionCheck(true)" class="flex-1 px-2 py-1.5 bg-amber-500 hover:bg-amber-600 text-amber-950 rounded text-[10px] font-bold">🏆 PROFESIONAL</button></div>`;
+    renderChatMessage(emptyMsg, 'model', true);
+    chatHistory.push({ role: 'model', content: 'Belum ada hasil analisis.' });
+    return;
+  }
+
+  const res = lastAnalysisResults;
+  if (res.isQC || res.numSamples === 1) {
+    const sampleName = escapeHtml(res.sampleNames?.[0] || sampleNames[0] || 'Sampel A');
+    const targetVal = Number(res.targetVal || 5);
+    const labels = res.spiderLabels || [];
+    const passed = [];
+    const failed = [];
+    labels.forEach(lbl => {
+      const val = Number(res.spiderData?.[lbl]?.[0] || 0);
+      if (val >= targetVal) passed.push({ lbl, val });
+      else failed.push({ lbl, val });
+    });
+    const statusText = failed.length === 0 ? '✅ <b>LULUS QC</b> (Semua atribut memenuhi target)' : `⚠️ <b>PERLU PERBAIKAN</b> (${failed.length} atribut di bawah target)`;
+    const passStr = passed.length ? passed.map(p => `${escapeHtml(p.lbl)} (${p.val.toFixed(2)})`).join(', ') : '-';
+    const failStr = failed.length ? failed.map(f => `${escapeHtml(f.lbl)} (${f.val.toFixed(2)})`).join(', ') : 'Tidak ada';
+    const qcReport = `<b>📊 Ringkasan Sistematis Hasil QC (1 Sampel)</b>\n• <b>Sampel:</b> ${sampleName} | <b>Target:</b> ≥ ${targetVal.toFixed(2)}\n• <b>Status:</b> ${statusText}\n• <b>Memenuhi Target:</b> ${passStr}\n• <b>Di Bawah Target:</b> ${failStr}\n\n<b>Rekomendasi:</b> ${failed.length === 0 ? 'Pertahankan formula & parameter proses saat ini.' : 'Fokuskan perbaikan pada atribut di bawah target sebelum rilis produksi.'}\n\n<div class="flex gap-2 mt-2"><button onclick="downloadPDF()" class="flex-1 px-2 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[10px] font-bold">📄 CETAK PDF</button></div>`;
+    renderChatMessage(qcReport, 'model', true);
+    chatHistory.push({ role: 'model', content: qcReport });
+    return;
+  }
+
+  const k = res.numSamples || numSamples;
+  const sNames = (res.sampleNames || sampleNames).slice(0, k);
+  const isHedonik = res.analysisMode === 'hedonik';
+  const isTwoSamples = k === 2;
+  const anovaEntries = Object.entries(res.anovaResults || {});
+  const sigAttrs = [];
+  const nonSigAttrs = [];
+
+  anovaEntries.forEach(([attr, data]) => {
+    const fSig = res.useFriedmanFallback && res.friedResults?.[attr] ? res.friedResults[attr].isSig : data.sig;
+    if (fSig) sigAttrs.push({ attr, data });
+    else nonSigAttrs.push({ attr, data });
+  });
+
+  const pref = calculatePreferenceRanking();
+  const hasPref = pref.total > 0 && pref.ranking.some(r => r.score > 0);
+  const isTie5050 = isTwoSamples && pref.isTie && Math.abs(pref.ranking[0].percentage - 50) < 0.5;
+
+  let prefSummary = 'Belum ada data preferensi panelis yang diisi.';
+  if (hasPref) {
+    if (isTie5050) {
+      prefSummary = `Preferensi <b>berimbang 50:50</b> antara <b>${escapeHtml(pref.ranking[0].name)}</b> (${pref.ranking[0].percentage.toFixed(1)}%) dan <b>${escapeHtml(pref.ranking[1].name)}</b> (${pref.ranking[1].percentage.toFixed(1)}%), tidak ada yang lebih unggul secara preferensi.`;
+    } else if (isTwoSamples) {
+      prefSummary = `<b>${escapeHtml(pref.ranking[0].name)}</b> memiliki preferensi <b>lebih tinggi</b> (${pref.ranking[0].percentage.toFixed(1)}%) dibandingkan <b>${escapeHtml(pref.ranking[1].name)}</b> (${pref.ranking[1].percentage.toFixed(1)}%).`;
+    } else {
+      prefSummary = `Peringkat #1: <b>${escapeHtml(pref.ranking[0].name)}</b> (${pref.ranking[0].percentage.toFixed(1)}%), diikuti <b>${escapeHtml(pref.ranking[1]?.name || '-')}</b> (${(pref.ranking[1]?.percentage || 0).toFixed(1)}%).`;
+    }
+  }
+
+  let driverLine = '';
+  if (isHedonik) {
+    const drivers = getDriverOfLiking(dataRows, sNames, getActiveSensoryAttrs());
+    if (drivers && drivers.length > 0) {
+      driverLine = `\n• <b>Driver of Liking #1:</b> Atribut <b>${escapeHtml(drivers[0].attr)}</b> (rho = ${drivers[0].val.toFixed(2)}) paling memengaruhi <i>${escapeHtml(res.overallLabel || 'Overall Liking')}</i>.`;
+    }
+  }
+
+  let targetLine = '';
+  if (targetConfig?.isValid && targetConfig?.rawInput) {
+    const tEval = evaluateTargetFromResults(res.anovaResults);
+    if (!tEval.error && tEval.total > 0) {
+      targetLine = `\n• <b>Evaluasi Target (${escapeHtml(targetConfig.rawInput)}):</b> <b>${tEval.passCount} dari ${tEval.total}</b> atribut memenuhi target.`;
+    }
+  }
+
+  const sigDetail = sigAttrs.length > 0
+    ? sigAttrs.slice(0, 4).map(({ attr, data }) => {
+        const means = data.sampleMeans || [];
+        const maxVal = Math.max(...means);
+        const minVal = Math.min(...means);
+        const maxIdx = means.indexOf(maxVal);
+        const minIdx = means.indexOf(minVal);
+        const hiWord = isTwoSamples ? 'lebih tinggi' : 'tertinggi';
+        const loWord = isTwoSamples ? 'lebih rendah' : 'terendah';
+        return `${escapeHtml(attr)} (${escapeHtml(sNames[maxIdx] || '-')} ${hiWord} ${maxVal.toFixed(2)} vs ${escapeHtml(sNames[minIdx] || '-')} ${loWord} ${minVal.toFixed(2)})`;
+      }).join('; ')
+    : 'Tidak ada atribut yang berbeda nyata (semua p ≥ 0.05).';
+
+  const methodLabel = res.useFriedmanFallback
+    ? 'Friedman Non-Parametrik (fallback asumsi)'
+    : (res.isGold ? 'Two-Way ANOVA RCBD' : 'One-Way ANOVA');
+
+  const report = `<b>📊 Ringkasan Sistematis Hasil Analisis</b>\n• <b>Mode & Uji:</b> ${isHedonik ? 'Hedonik' : 'Deskriptif'} — ${methodLabel} (${k} Sampel)\n• <b>Atribut Berbeda Nyata (${sigAttrs.length}/${anovaEntries.length}):</b> ${sigDetail}\n• <b>Preferensi Panelis:</b> ${prefSummary}${driverLine}${targetLine}\n\n<div class="flex gap-2 mt-2"><button onclick="downloadSummaryPDF()" class="flex-1 px-2 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[10px] font-bold">📄 SUMMARY PDF</button><button onclick="downloadSummaryExcel()" class="flex-1 px-2 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold">📊 SUMMARY EXCEL</button></div>`;
+
+  renderChatMessage(report, 'model', true);
+  chatHistory.push({ role: 'model', content: report });
+}
+
 async function sendChatMessage() {
   const inputEl = document.getElementById('chat-input');
   const sendBtn = document.getElementById('send-chat-btn');
@@ -4583,44 +5171,10 @@ async function sendChatMessage() {
   renderChatMessage(text, 'user');
   chatHistory.push({ role: 'user', content: text });
   
-  if (text === 'Jelaskan maksud hasil analisa terakhir secara sederhana.') {
-    const summaryText = document.getElementById('summaryContent')?.innerText || '';
-    const outputText = document.getElementById('outputContent')?.innerText || '';
-    const dataContext = `SUMMARY:\\n${summaryText}\\n\\nOUTPUT:\\n${outputText.substring(0, 3000)}`;
-
-    if (!summaryText.trim() && !outputText.trim()) {
-      renderChatMessage('Belum ada hasil analisa yang bisa saya jelaskan. Silakan jalankan analisis (misal: "Analisis Profesional") terlebih dahulu.', 'model');
-      inputEl.disabled = false; sendBtn.disabled = false; inputEl.focus();
-      return;
-    }
-
-    renderChatMessage('<i>Sedang menganalisis hasil data Anda secara mendalam menggunakan AI (High Thinking)...</i>', 'model');
-    
-    try {
-      const response = await fetch('/api/explain', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ context: dataContext, query: text, userId: chatUserId })
-      });
-      
-      const chatMessages = document.getElementById('chat-messages');
-      chatMessages.removeChild(chatMessages.lastChild);
-      
-      if (response.ok) {
-        const data = await response.json();
-        renderChatMessage(data.text, 'model');
-        chatHistory.push({ role: 'model', content: data.text });
-      } else {
-        const err = await response.json();
-        renderChatMessage(`Error: ${err.error || 'Gagal terhubung ke server.'}`, 'model');
-      }
-    } catch (e) {
-      const chatMessages = document.getElementById('chat-messages');
-      chatMessages.removeChild(chatMessages.lastChild);
-      renderChatMessage(`Terjadi kesalahan sistem: ${e.message}`, 'model');
-    }
+  if (/jelaskan.*(hasil|analisa|analisis)|baca hasil|ringkasan hasil/i.test(text)) {
+    explainLastAnalysisSystematic();
   } else {
-    renderChatMessage('<i>Mengetik...</i>', 'model');
+    renderChatMessage('<i>Mencari panduan sistematis...</i>', 'model', true);
     
     try {
       const response = await fetch('/api/chat', {
@@ -4634,7 +5188,7 @@ async function sendChatMessage() {
       
       if (response.ok) {
         const data = await response.json();
-        renderChatMessage(data.text, 'model');
+        renderChatMessage(data.text, 'model', true);
         chatHistory.push({ role: 'model', content: data.text });
       } else {
         const err = await response.json();
@@ -4682,15 +5236,15 @@ init();
 updateStatus(`v3.2 | Mode: ${getModeLabel()} | STATISTICS PLATFORM`);
 </script>
 
-  <!-- Chatbot UI -->
+  <!-- Systematic Help Chat UI -->
   <div id="chatbot-container" class="fixed bottom-4 right-4 z-[999] flex flex-col items-end">
     <div id="chatbot-window" class="hidden flex-col bg-white border border-slate-300 rounded-xl shadow-2xl w-[350px] sm:w-[400px] h-[500px] max-h-[80vh] overflow-hidden mb-3 transition-all duration-300 transform origin-bottom-right">
       <div class="bg-gradient-to-r from-blue-600 to-indigo-700 p-4 flex justify-between items-center text-white shrink-0 shadow-sm">
         <div class="flex items-center gap-3">
-          <span class="text-2xl drop-shadow-sm">🤖</span>
+          <span class="text-2xl drop-shadow-sm">🧭</span>
           <div>
-            <h3 class="font-bold text-sm">Asisten WebSPSS</h3>
-            <p class="text-[10px] text-blue-200">AI Statistik & Sensori</p>
+            <h3 class="font-bold text-sm">Panduan WebSPSS</h3>
+            <p class="text-[10px] text-blue-200">Bantuan Sistematis & Pembaca Hasil (Tanpa AI)</p>
           </div>
         </div>
         <button onclick="toggleChatbot()" class="text-white/80 hover:text-white transition rounded-full p-1 hover:bg-white/10">
@@ -4702,23 +5256,23 @@ updateStatus(`v3.2 | Mode: ${getModeLabel()} | STATISTICS PLATFORM`);
       <div id="chat-messages" class="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50 flex flex-col text-xs scroll-smooth">
         <div class="flex gap-2 w-full justify-start">
           <div class="bg-blue-100 text-slate-800 p-3 rounded-2xl rounded-tl-sm max-w-[85%] shadow-sm text-left">
-            Halo! Saya Asisten AI WebSPSS. Ada yang bisa saya bantu terkait penggunaan web ini atau penjelasan hasil analisis statistik Anda?
+            Halo! Saya <b>Panduan Sistematis WebSPSS</b> (100% lokal tanpa AI/token). Pilih tombol topik di bawah atau ketik kata kunci seperti <i>alur</i>, <i>pilih uji</i>, <i>variabel</i>, <i>target</i>, <i>metode</i>, atau <i>ekspor</i>.
           </div>
         </div>
       </div>
       
       <!-- Quick templates -->
       <div class="px-3 pb-3 pt-2 bg-slate-50 border-t border-slate-200 flex gap-2 overflow-x-auto shrink-0 scrollbar-hide text-[10px]">
-        <button onclick="sendQuickReply('Jelaskan cara penggunaan aplikasi ini secara singkat.')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">📚 Cara Penggunaan</button>
-        <button onclick="sendQuickReply('Apa saja fungsi menu yang tersedia di aplikasi ini?')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">🛠️ Fungsi Menu</button>
-        <button onclick="sendQuickReply('Panduan Toolbar navigasi')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">🧭 Panduan Toolbar</button>
-        <button onclick="sendQuickReply('Cara menggunakan Analisis Lengkap')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">▶️ Cara Analisis</button>
-        <button onclick="sendQuickReply('Jelaskan maksud hasil analisa terakhir secara sederhana.')" class="whitespace-nowrap px-3 py-1.5 bg-gradient-to-r from-purple-50 to-pink-50 text-purple-700 hover:from-purple-100 hover:to-pink-100 border border-purple-200 rounded-full transition shadow-sm font-medium">✨ Jelaskan Analisa AI</button>
+        <button onclick="sendQuickReply('Jelaskan cara penggunaan aplikasi ini secara singkat.')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">📚 Alur Kerja</button>
+        <button onclick="sendQuickReply('Cara menggunakan Analisis Lengkap')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">🔬 Pilih Uji</button>
+        <button onclick="sendQuickReply('Panduan Toolbar navigasi')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">🧭 Toolbar</button>
+        <button onclick="sendQuickReply('Panduan Ekspor Excel dan PDF')" class="whitespace-nowrap px-3 py-1.5 bg-white text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-full transition shadow-sm font-medium">💾 Ekspor</button>
+        <button onclick="sendQuickReply('Jelaskan hasil analisis terakhir secara sistematis.')" class="whitespace-nowrap px-3 py-1.5 bg-gradient-to-r from-indigo-50 to-blue-50 text-indigo-700 hover:from-indigo-100 hover:to-blue-100 border border-indigo-200 rounded-full transition shadow-sm font-medium">📊 Jelaskan Hasil Terakhir</button>
       </div>
 
       <!-- Input area -->
       <div class="p-3 bg-white border-t border-slate-200 flex gap-2 shrink-0 items-center">
-        <textarea id="chat-input" rows="1" class="flex-1 resize-none border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500" placeholder="Ketik pertanyaan Anda..." onkeydown="handleChatKey(event)"></textarea>
+        <textarea id="chat-input" rows="1" class="flex-1 resize-none border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500" placeholder="Ketik kata kunci (alur, target, variabel, ekspor)..." onkeydown="handleChatKey(event)"></textarea>
         <button onclick="sendChatMessage()" id="send-chat-btn" class="p-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed">
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
         </button>
