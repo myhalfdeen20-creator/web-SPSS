@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
 import type { DataRow, TestMode, VariableDefs } from '../types';
 import {
   DEFAULT_VARIABLE_DEFS,
@@ -26,17 +27,20 @@ export interface ImportedDataset {
   detectedMode: TestMode;
   panelDate?: string;
   isMsForms?: boolean;
+  extractedPrefCodes?: string[];
+  sampleMappingEstimated?: boolean;
+  sampleMappingConfidence?: 'tinggi' | 'sedang' | 'rendah';
   warnings: string[];
 }
 
 /**
- * Converts Excel serial date (e.g. 46205 -> 2026-07-02) or date string to YYYY-MM-DD when possible.
+ * Converts Excel serial date (e.g. 46205 -> 2026-07-02) or DD/MM/YYYY, MM/DD/YYYY, YYYY-MM-DD strings to YYYY-MM-DD.
  */
 export function normalizePanelDate(raw: string | number | undefined): string {
   if (raw === undefined || raw === null || raw === '') return '';
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw >= 25000 && raw <= 80000) {
-      const ms = Date.UTC(1899, 11, 30) + Math.round(raw) * 86400000;
+      const ms = Date.UTC(1899, 11, 30) + Math.floor(raw) * 86400000;
       return new Date(ms).toISOString().slice(0, 10);
     }
     return String(raw);
@@ -44,9 +48,29 @@ export function normalizePanelDate(raw: string | number | undefined): string {
   const str = String(raw).trim();
   if (!str) return '';
   if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+
+  // Handle DD/MM/YYYY, MM/DD/YYYY, DD-MM-YYYY (with optional time suffix)
+  const dmyMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/);
+  if (dmyMatch) {
+    const a = Number(dmyMatch[1]);
+    const b = Number(dmyMatch[2]);
+    let year = Number(dmyMatch[3]);
+    if (year < 100) year += year >= 70 ? 1900 : 2000;
+    let day = a;
+    let month = b;
+    if (a <= 12 && b > 12) {
+      // Unambiguously MM/DD/YYYY (e.g. 11/18/2026)
+      month = a;
+      day = b;
+    }
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
   const asNum = Number(str);
   if (Number.isFinite(asNum) && asNum >= 25000 && asNum <= 80000) {
-    const ms = Date.UTC(1899, 11, 30) + Math.round(asNum) * 86400000;
+    const ms = Date.UTC(1899, 11, 30) + Math.floor(asNum) * 86400000;
     return new Date(ms).toISOString().slice(0, 10);
   }
   return str;
@@ -145,8 +169,118 @@ function excelCellToPrimitive(val: ExcelJS.CellValue): string | number {
   return String(val);
 }
 
+function buildParsedSheetFromRawRows(name: string, rawRows: (string | number)[][], maxCol: number): ParsedSheet | null {
+  if (rawRows.length < 2) return null;
+
+  // Skip possible title banner rows (e.g. WebSPSS exported sheet 1 where row 1 is title and row 2 is header)
+  let headerIdx = 0;
+  if (
+    rawRows.length >= 3 &&
+    rawRows[0].filter((v) => v !== '').length <= 2 &&
+    rawRows[1].filter((v) => v !== '').length >= 4
+  ) {
+    headerIdx = 1;
+  }
+
+  const headerRow = rawRows[headerIdx];
+  const width = Math.max(maxCol, headerRow.length);
+  const headers: string[] = [];
+  for (let c = 0; c < width; c++) {
+    const h = String(headerRow[c] ?? '').trim();
+    headers.push(h || `Kolom_${c + 1}`);
+  }
+
+  const dataRows = rawRows.slice(headerIdx + 1).map((r) => {
+    const padded: (string | number)[] = [];
+    for (let c = 0; c < width; c++) {
+      padded.push(r[c] ?? '');
+    }
+    return padded;
+  });
+
+  return { name, headers, rows: dataRows };
+}
+
+function readSheetsWithSheetJS(buffer: ArrayBuffer): ParsedSheet[] {
+  const wb = XLSX.read(new Uint8Array(buffer), { type: 'array', cellDates: false });
+  const sheets: ParsedSheet[] = [];
+
+  wb.SheetNames.forEach((sheetName) => {
+    const ws = wb.Sheets[sheetName];
+    if (!ws) return;
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '', raw: true });
+    const rawRows: (string | number)[][] = [];
+    let maxCol = 0;
+
+    matrix.forEach((r) => {
+      if (!Array.isArray(r)) return;
+      maxCol = Math.max(maxCol, r.length);
+      const vals: (string | number)[] = r.map((cell) => {
+        if (cell === null || cell === undefined) return '';
+        if (typeof cell === 'number') return Number.isFinite(cell) ? cell : '';
+        if (typeof cell === 'boolean') return cell ? 1 : 0;
+        if (cell instanceof Date) return cell.toISOString().slice(0, 10);
+        return String(cell).trim();
+      });
+      if (vals.some((v) => v !== '')) {
+        rawRows.push(vals);
+      }
+    });
+
+    const parsed = buildParsedSheetFromRawRows(sheetName, rawRows, maxCol);
+    if (parsed) sheets.push(parsed);
+  });
+
+  return sheets;
+}
+
 /**
- * Reads an `.xlsx` or `.csv` file in the browser using ExcelJS (no CDN SheetJS needed).
+ * Parses a binary Excel buffer (`.xlsx`, legacy `.xls` 97-2003, `.xlsb`, `.ods`) into ParsedSheet[].
+ */
+export async function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): Promise<ParsedSheet[]> {
+  const lower = fileName.toLowerCase();
+  const useSheetJSFirst =
+    lower.endsWith('.xls') || lower.endsWith('.xlsb') || lower.endsWith('.ods');
+
+  if (useSheetJSFirst) {
+    return readSheetsWithSheetJS(buffer);
+  }
+
+  try {
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer);
+
+    const sheets: ParsedSheet[] = [];
+    workbook.eachSheet((ws) => {
+      const rawRows: (string | number)[][] = [];
+      let maxCol = 0;
+      ws.eachRow({ includeEmpty: false }, (row) => {
+        const vals: (string | number)[] = [];
+        const colCount = row.cellCount;
+        maxCol = Math.max(maxCol, colCount);
+        for (let c = 1; c <= colCount; c++) {
+          const v = excelCellToPrimitive(row.getCell(c).value);
+          vals.push(typeof v === 'string' ? v.trim() : v);
+        }
+        if (vals.some((v) => v !== '')) {
+          rawRows.push(vals);
+        }
+      });
+
+      const parsed = buildParsedSheetFromRawRows(ws.name, rawRows, maxCol);
+      if (parsed) sheets.push(parsed);
+    });
+
+    if (sheets.length > 0) return sheets;
+  } catch {
+    // Fallback to SheetJS for legacy .xls files saved with .xlsx extension or non-standard OOXML
+  }
+
+  return readSheetsWithSheetJS(buffer);
+}
+
+/**
+ * Reads an `.xlsx`, legacy `.xls` (Excel 97-2003), `.ods`, or `.csv`/`.tsv` file in the browser.
  */
 export async function readSpreadsheetFile(file: File): Promise<ParsedSheet[]> {
   const lower = file.name.toLowerCase();
@@ -157,58 +291,7 @@ export async function readSpreadsheetFile(file: File): Promise<ParsedSheet[]> {
   }
 
   const buffer = await file.arrayBuffer();
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer);
-
-  const sheets: ParsedSheet[] = [];
-  workbook.eachSheet((ws) => {
-    const rawRows: (string | number)[][] = [];
-    let maxCol = 0;
-    ws.eachRow({ includeEmpty: false }, (row) => {
-      const vals: (string | number)[] = [];
-      const colCount = row.cellCount;
-      maxCol = Math.max(maxCol, colCount);
-      for (let c = 1; c <= colCount; c++) {
-        const v = excelCellToPrimitive(row.getCell(c).value);
-        vals.push(typeof v === 'string' ? v.trim() : v);
-      }
-      if (vals.some((v) => v !== '')) {
-        rawRows.push(vals);
-      }
-    });
-
-    if (rawRows.length < 2) return;
-
-    // Skip possible title banner rows (e.g. WebSPSS exported sheet 1 where row 1 is title and row 2 is header)
-    let headerIdx = 0;
-    if (
-      rawRows.length >= 3 &&
-      rawRows[0].filter((v) => v !== '').length <= 2 &&
-      rawRows[1].filter((v) => v !== '').length >= 4
-    ) {
-      headerIdx = 1;
-    }
-
-    const headerRow = rawRows[headerIdx];
-    const width = Math.max(maxCol, headerRow.length);
-    const headers: string[] = [];
-    for (let c = 0; c < width; c++) {
-      const h = String(headerRow[c] ?? '').trim();
-      headers.push(h || `Kolom_${c + 1}`);
-    }
-
-    const dataRows = rawRows.slice(headerIdx + 1).map((r) => {
-      const padded: (string | number)[] = [];
-      for (let c = 0; c < width; c++) {
-        padded.push(r[c] ?? '');
-      }
-      return padded;
-    });
-
-    sheets.push({ name: ws.name, headers, rows: dataRows });
-  });
-
-  return sheets;
+  return parseSpreadsheetBuffer(buffer, file.name);
 }
 
 function slugifyVarKey(name: string): string {
@@ -237,10 +320,7 @@ function formatVarLabel(rawBase: string, key: string, mode: TestMode): string {
   }
   const stripped = rawBase.replace(/^(hedonik|intensitas|skor|nilai)\s+/i, '').trim();
   if (!stripped) return key;
-  return stripped
-    .split(/[\s_]+/)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-    .join(' ');
+  return formatDescriptiveHeaderLabel(stripped);
 }
 
 type ColumnRole =
@@ -304,6 +384,10 @@ function isDemographicHeader(h: string): ColumnRole {
     norm.includes('ranking') ||
     norm.includes('rangking') ||
     norm.includes('urutan') ||
+    norm.includes('pilihlah') ||
+    norm.includes('paling disukai') ||
+    norm.includes('overall acceptance') ||
+    norm.includes('penerimaan keseluruhan') ||
     norm === 'pilihan'
   ) {
     return 'pref';
@@ -455,29 +539,60 @@ function isMsFormsAttributeHeader(h: string): boolean {
 }
 
 /**
+ * Checks if a candidate tag extracted from parentheses or a delimiter looks like an actual sample code/label
+ * rather than a descriptive attribute clarification such as "(Utuh)", "(Browning Glaze)", or "/Umami khas".
+ */
+function looksLikeSampleTag(candidate: string): boolean {
+  const t = candidate.trim();
+  if (!t || t.length > 20) return false;
+  if (/^\d{1,5}$/.test(t)) return true; // numeric blind codes: 182, 312, 1..5
+  if (/^[A-E]$/i.test(t)) return true; // positional letters: A..E
+  if (/^(?:sampel|sample|kode|code|formula|perlakuan|produk|product|eksisting|existing|kontrol|control|standar|standard|std|baseline|treat(?:ment)?|batch|uji|p\d+|s\d+|f\d+|k\d+)(?:\s+[A-Za-z0-9]{1,8})?$/i.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Formats a short MS Forms descriptive header while preserving meaningful parentheticals & slash terms
+ * (e.g. "Penampilan Potongan Daging Tidak Hancur (Utuh)", "Rasa Gurih/Umami Khas").
+ */
+function formatDescriptiveHeaderLabel(rawBase: string): string {
+  const cleaned = rawBase.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'Atribut';
+  // Preserve existing uppercase acronyms/parentheses while capitalizing first letter of words like "khas"
+  return cleaned.replace(/(^|[\s(/])([a-z])/g, (m, sep: string, ch: string) => {
+    // Keep common short Indonesian conjunctions lowercase inside phrases
+    return sep + ch.toUpperCase();
+  }).replace(/\b(Yang|Di|Ke|Dari|Dan|Atau)\b/g, (w) => w.toLowerCase());
+}
+
+/**
  * Splits a horizontal sensory header into { attrBase, sampleTag }.
  * Supports WebSPSS format (`HEDONIK RASA`, `HEDONIK RASA2`, `OVERALL LIKING3`),
- * suffix format (`Rasa_A`, `Rasa - Sampel B`, `Rasa (312)`, `Aroma_1`, `Aroma 2`).
+ * MS Forms repeated short headers (`Penampilan ... (Utuh)`, `Penampilan ... (Utuh)2`, `Rasa Gurih/Umami khas3`),
+ * and explicit sample-coded headers (`Rasa_A`, `Rasa - Sampel B`, `Rasa (312)`, `Aroma_1`, `Aroma 2`).
  */
 function parseHorizontalAttributeHeader(header: string): { base: string; sampleTag: string } {
-  const trimmed = header.trim();
+  const trimmed = header.replace(/\u00A0/g, ' ').trim();
 
-  // Pattern 1: Parenthesized sample tag, e.g. "Rasa (Sampel B)" or "Aroma (312)"
+  // Pattern 1: WebSPSS / MS Forms trailing digit (2..9) attached directly or with space
+  // Checked FIRST so "Penampilan (Utuh)2" and "Rasa Gurih/Umami khas3" match sampleTag="2"/"3"!
+  const trailingNum = trimmed.match(/^(.+?)\s*([2-9])$/);
+  if (trailingNum && !/\b(?:skala|skala\s*1|1\s*[-–]\s*)$/i.test(trailingNum[1].trim())) {
+    return { base: trailingNum[1].trim(), sampleTag: trailingNum[2] };
+  }
+
+  // Pattern 2: Parenthesized sample tag ONLY when inner text looks like a sample code/name (e.g. "(312)", "(Sampel B)", "(P1)")
   const parenMatch = trimmed.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
-  if (parenMatch) {
+  if (parenMatch && looksLikeSampleTag(parenMatch[2])) {
     return { base: parenMatch[1].trim(), sampleTag: parenMatch[2].trim() };
   }
 
-  // Pattern 2: Delimiter suffix, e.g. "Rasa_A", "Rasa - B", "Rasa | 312", "HEDONIK RASA_2"
-  const delimMatch = trimmed.match(/^(.+?)\s*[-_|/]\s*([A-Za-z0-9\s]{1,16})$/);
-  if (delimMatch) {
+  // Pattern 3: Delimiter suffix (`_`, `-`, `|`, `/`) ONLY when suffix looks like a sample tag
+  const delimMatch = trimmed.match(/^(.+?)\s*[-_|/]\s*([A-Za-z0-9\s]{1,18})$/);
+  if (delimMatch && looksLikeSampleTag(delimMatch[2])) {
     return { base: delimMatch[1].trim(), sampleTag: delimMatch[2].trim() };
-  }
-
-  // Pattern 3: WebSPSS trailing digit (2..5) attached directly or with space, e.g. "HEDONIK RASA2", "OVERALL LIKING 3"
-  const trailingNum = trimmed.match(/^(.+?)\s*([2-9])$/);
-  if (trailingNum) {
-    return { base: trailingNum[1].trim(), sampleTag: trailingNum[2] };
   }
 
   // Pattern 4: Trailing single uppercase letter after space, e.g. "Rasa A", "Warna B"
@@ -556,6 +671,185 @@ function stripSummaryRows(
   return { cleanedRows, removedCount };
 }
 
+function generatePermutations<T>(items: T[]): T[][] {
+  if (items.length <= 1) return [items];
+  const result: T[][] = [];
+  for (let i = 0; i < items.length; i++) {
+    const rest = [...items.slice(0, i), ...items.slice(i + 1)];
+    for (const perm of generatePermutations(rest)) {
+      result.push([items[i], ...perm]);
+    }
+  }
+  return result;
+}
+
+/**
+ * Extracts unique sample codes from the PREFERENSI column and estimates which horizontal block (Blok 1..k)
+ * corresponds to each code by maximizing agreement between panelist preference rankings and block ratings.
+ */
+function estimateSampleNamesFromPreferences(
+  validRows: (string | number)[][],
+  prefCol: number,
+  usedTags: string[],
+  currentSampleNames: string[],
+  activeVariables: string[],
+  gridMap: Map<string, number>
+): {
+  sampleNames: string[];
+  extractedPrefCodes?: string[];
+  sampleMappingEstimated: boolean;
+  sampleMappingConfidence?: 'tinggi' | 'sedang' | 'rendah';
+} {
+  const k = usedTags.length;
+  if (prefCol === -1 || k < 2 || k > 5) {
+    return { sampleNames: currentSampleNames, sampleMappingEstimated: false };
+  }
+
+  // Extract unique preference codes preserving order of first appearance
+  const extractedPrefCodes: string[] = [];
+  const parsedPrefs: string[][] = validRows.map((r) => {
+    const raw = String(r[prefCol] ?? '').trim();
+    if (!raw) return [];
+    const tokens = raw
+      .split(/[;,|]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    tokens.forEach((t) => {
+      if (!extractedPrefCodes.includes(t)) extractedPrefCodes.push(t);
+    });
+    return tokens;
+  });
+
+  if (extractedPrefCodes.length !== k) {
+    return {
+      sampleNames: currentSampleNames,
+      extractedPrefCodes: extractedPrefCodes.length > 0 ? extractedPrefCodes : undefined,
+      sampleMappingEstimated: false,
+    };
+  }
+
+  // Only estimate when current sample names are generic placeholders (Sampel A/B/C)
+  // AND extracted preference codes are real custom/blind codes (not plain A, B, C)
+  const areGenericPlaceholders = currentSampleNames.every((name, i) =>
+    name === `Sampel ${['A', 'B', 'C', 'D', 'E'][i]}`
+  );
+  const arePlainLetters = extractedPrefCodes.every((c) => /^[A-E]$/i.test(c) || /^Sampel\s+[A-E]$/i.test(c));
+  if (!areGenericPlaceholders || arePlainLetters) {
+    return {
+      sampleNames: currentSampleNames,
+      extractedPrefCodes,
+      sampleMappingEstimated: false,
+    };
+  }
+
+  const validPrefIndices = parsedPrefs
+    .map((tokens, ri) => ({ tokens, ri }))
+    .filter(({ tokens }) => tokens.length >= 2);
+  if (validPrefIndices.length < 3) {
+    return {
+      sampleNames: currentSampleNames,
+      extractedPrefCodes,
+      sampleMappingEstimated: false,
+    };
+  }
+
+  const overallKey = activeVariables.find((v) => v === 'overall') || null;
+  const blockSignals: number[][] = validRows.map((r) =>
+    usedTags.map((tag) => {
+      let sum = 0;
+      let count = 0;
+      let overallVal: number | null = null;
+      activeVariables.forEach((key) => {
+        const srcIdx = gridMap.get(`${tag}::${key}`);
+        if (srcIdx === undefined) return;
+        const raw = r[srcIdx];
+        const num = typeof raw === 'number' ? raw : Number(String(raw ?? '').replace(',', '.'));
+        if (Number.isFinite(num) && num >= 1 && num <= 5) {
+          sum += num;
+          count++;
+          if (key === overallKey) overallVal = num;
+        }
+      });
+      const meanVal = count > 0 ? sum / count : 0;
+      return overallVal !== null ? overallVal + 0.25 * meanVal : meanVal;
+    })
+  );
+
+  const globalBlockMean = usedTags.map((_, b) => {
+    let s = 0;
+    let c = 0;
+    blockSignals.forEach((rowSig) => {
+      if (rowSig[b] > 0) {
+        s += rowSig[b];
+        c++;
+      }
+    });
+    return c > 0 ? s / c : 0;
+  });
+
+  const bordaPoints: Record<string, number> = {};
+  extractedPrefCodes.forEach((code) => {
+    bordaPoints[code] = 0;
+  });
+  validPrefIndices.forEach(({ tokens }) => {
+    tokens.forEach((code, pos) => {
+      if (bordaPoints[code] !== undefined) {
+        bordaPoints[code] += Math.max(0, k - pos);
+      }
+    });
+  });
+
+  const permutations = generatePermutations(extractedPrefCodes);
+  const scored = permutations
+    .map((perm) => {
+      let pairScore = 0;
+      validPrefIndices.forEach(({ tokens, ri }) => {
+        const sigs = blockSignals[ri];
+        for (let b1 = 0; b1 < k; b1++) {
+          const r1 = tokens.indexOf(perm[b1]);
+          if (r1 === -1 || sigs[b1] <= 0) continue;
+          for (let b2 = b1 + 1; b2 < k; b2++) {
+            const r2 = tokens.indexOf(perm[b2]);
+            if (r2 === -1 || sigs[b2] <= 0) continue;
+            if (r1 < r2) {
+              pairScore += sigs[b1] - sigs[b2];
+            } else if (r2 < r1) {
+              pairScore += sigs[b2] - sigs[b1];
+            }
+          }
+        }
+      });
+      let bordaBonus = 0;
+      for (let b = 0; b < k; b++) {
+        bordaBonus += (bordaPoints[perm[b]] || 0) * globalBlockMean[b];
+      }
+      return { perm, score: pairScore + 0.02 * bordaBonus, pairScore };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const best = scored[0];
+  const second = scored[1];
+  const gap = best.score - (second?.score ?? 0);
+  const confidence: 'tinggi' | 'sedang' | 'rendah' =
+    best.pairScore > 0 && gap >= Math.max(2.5, validPrefIndices.length * 0.2)
+      ? 'tinggi'
+      : best.pairScore > 0 && gap > 0.4
+        ? 'sedang'
+        : 'rendah';
+
+  return {
+    sampleNames: best.perm,
+    extractedPrefCodes,
+    sampleMappingEstimated: true,
+    sampleMappingConfidence: confidence,
+  };
+}
+
+export interface BuildDatasetOptions {
+  fileName?: string;
+  modeOverride?: TestMode;
+}
+
 /**
  * Converts a ParsedSheet into a ready-to-load WebSPSS dataset (auto-detecting MS Forms, Horizontal, and Vertical layouts,
  * variables, 1-5 scale labels, samples, panel date, mode, and rows).
@@ -563,7 +857,8 @@ function stripSummaryRows(
 export function buildDatasetFromSheet(
   sheet: ParsedSheet,
   requestedLayout: ImportLayout = 'auto',
-  fallbackMode: TestMode = 'hedonik'
+  fallbackMode: TestMode = 'hedonik',
+  options?: BuildDatasetOptions
 ): ImportedDataset {
   const warnings: string[] = [];
   const { headers, rows } = sheet;
@@ -681,22 +976,36 @@ export function buildDatasetFromSheet(
     }
   }
 
-  // Detect MS Forms multi-line question headers
-  const isMsForms =
+  // Detect MS Forms (both long multi-line "Skala:" headers AND short descriptive MS Forms exports with Waktu mulai/selesai)
+  const hasMultiLineMsForms =
     attributeColIndices.length > 0 &&
     attributeColIndices.some((idx) => isMsFormsAttributeHeader(headers[idx]));
+  const normHeaderList = headers.map((h) =>
+    h.replace(/\u00A0/g, ' ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  );
+  const hasMsFormsMetadata =
+    (normHeaderList.includes('waktu mulai') && normHeaderList.includes('waktu selesai')) ||
+    (normHeaderList.includes('start time') && normHeaderList.includes('completion time'));
+  const isMsForms = hasMultiLineMsForms || hasMsFormsMetadata;
 
-  // Detect mode from headers
+  // Detect mode from explicit override, filename hint, or column headers
   const attrJoined = attributeColIndices.map((idx) => headers[idx]).join(' ').toLowerCase();
   const allJoined = headers.join(' ').toLowerCase();
+  const fileHint = (options?.fileName || '').toLowerCase();
   const detectedMode: TestMode =
-    allJoined.includes('intensitas') ||
-    allJoined.includes('deskriptif') ||
-    (isMsForms && /seberapa|skala\s*:/i.test(attrJoined) && !/hedonik|overall liking|kesukaan/.test(attrJoined))
-      ? 'deskriptif'
-      : allJoined.includes('hedonik') || allJoined.includes('overall liking') || allJoined.includes('purchase')
-        ? 'hedonik'
-        : fallbackMode;
+    options?.modeOverride
+      ? options.modeOverride
+      : /deskriptif|descriptive|intensitas/.test(fileHint)
+        ? 'deskriptif'
+        : /hedonik|hedonic|kesukaan/.test(fileHint)
+          ? 'hedonik'
+          : allJoined.includes('intensitas') ||
+              allJoined.includes('deskriptif') ||
+              (hasMultiLineMsForms && /seberapa|skala\s*:/i.test(attrJoined) && !/hedonik|overall liking|kesukaan/.test(attrJoined))
+            ? 'deskriptif'
+            : allJoined.includes('hedonik') || allJoined.includes('overall liking') || allJoined.includes('purchase')
+              ? 'hedonik'
+              : fallbackMode;
 
   const scale = SCALES[detectedMode];
 
@@ -844,25 +1153,49 @@ export function buildDatasetFromSheet(
     const occurrenceCount = new Map<string, number>();
 
     attributeColIndices.forEach((colIdx) => {
-      const parsed = parseMsFormsAttributeHeader(headers[colIdx], detectedMode);
-      const qNorm = parsed.questionBase.toLowerCase().replace(/\s+/g, ' ').trim();
+      const rawHeader = headers[colIdx];
+      let qNorm = '';
+      let parsedKey = '';
+      let parsedLabel = '';
+      let parsedRawBase = '';
+      let parsedScaleLabels: string[] | undefined;
+
+      if (hasMultiLineMsForms && isMsFormsAttributeHeader(rawHeader)) {
+        const parsed = parseMsFormsAttributeHeader(rawHeader, detectedMode);
+        qNorm = parsed.questionBase.toLowerCase().replace(/\s+/g, ' ').trim();
+        parsedKey = parsed.key;
+        parsedLabel = parsed.label;
+        parsedRawBase = parsed.questionBase;
+        parsedScaleLabels = parsed.scaleLabels;
+      } else {
+        // Short-header MS Forms export (e.g. "Penampilan Potongan Daging Tidak Hancur (Utuh)", "...2", "...3")
+        const parsed = parseHorizontalAttributeHeader(rawHeader);
+        parsedRawBase = parsed.base;
+        qNorm = parsed.base.toLowerCase().replace(/\s+/g, ' ').trim();
+        parsedKey = slugifyVarKey(parsed.base);
+        parsedLabel =
+          parsedKey === 'overall' && /overall\s+liking/i.test(parsed.base)
+            ? 'Overall Liking'
+            : formatDescriptiveHeaderLabel(parsed.base);
+      }
+
       let key = keyByQuestionBase.get(qNorm);
       if (!key) {
-        key = parsed.key;
+        key = parsedKey;
         if (attrOrder.some((a) => a.key === key)) {
           key = `${key}_${attrOrder.length + 1}`;
         }
         keyByQuestionBase.set(qNorm, key);
         attrOrder.push({
           key,
-          label: parsed.label,
-          rawBase: parsed.questionBase,
-          scaleLabels: parsed.scaleLabels,
+          label: parsedLabel,
+          rawBase: parsedRawBase,
+          scaleLabels: parsedScaleLabels,
         });
-      } else if (parsed.scaleLabels) {
+      } else if (parsedScaleLabels) {
         const existing = attrOrder.find((a) => a.key === key);
         if (existing && !existing.scaleLabels) {
-          existing.scaleLabels = parsed.scaleLabels;
+          existing.scaleLabels = parsedScaleLabels;
         }
       }
 
@@ -907,7 +1240,7 @@ export function buildDatasetFromSheet(
   const usedTags = sampleTagsOrder.slice(0, 5);
   const numSamples = Math.max(1, usedTags.length);
 
-  const sampleNames = usedTags.map((tag, i) => {
+  const initialSampleNames = usedTags.map((tag, i) => {
     if (/^[1-5]$/.test(tag)) {
       return `Sampel ${['A', 'B', 'C', 'D', 'E'][i]}`;
     }
@@ -931,6 +1264,17 @@ export function buildDatasetFromSheet(
     activeVariables.push(key);
     variableDefs[key] = scaleLabels ? { label, hedonik, scaleLabels } : { label, hedonik };
   });
+
+  // Estimate block-to-sample-code mapping from PREFERENSI when headers do not name the codes
+  const prefEstimation = estimateSampleNamesFromPreferences(
+    validRows,
+    prefCol,
+    usedTags,
+    initialSampleNames,
+    activeVariables,
+    gridMap
+  );
+  const sampleNames = prefEstimation.sampleNames;
 
   // Map per-sample comment columns (by matching sampleTag or positional sequence)
   const sampleCommentMap = new Map<number, number>(); // 0-based sampleIdx -> source colIdx
@@ -998,6 +1342,9 @@ export function buildDatasetFromSheet(
     detectedMode,
     panelDate,
     isMsForms,
+    extractedPrefCodes: prefEstimation.extractedPrefCodes,
+    sampleMappingEstimated: prefEstimation.sampleMappingEstimated,
+    sampleMappingConfidence: prefEstimation.sampleMappingConfidence,
     warnings,
   };
 }

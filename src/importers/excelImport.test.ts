@@ -1,6 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDatasetFromSheet, parseCsvText } from './excelImport';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as XLSX from 'xlsx';
+import {
+  buildDatasetFromSheet,
+  normalizePanelDate,
+  parseCsvText,
+  parseSpreadsheetBuffer,
+} from './excelImport';
 
 describe('Smart Excel / CSV Importer', () => {
   it('auto-detects Horizontal WebSPSS layout and populates variables + samples', () => {
@@ -216,5 +224,174 @@ describe('Smart Excel / CSV Importer', () => {
     assert.equal(vDataset.dataRows[0]['KOMENTAR2'], 'Kurang gurih');
     assert.equal(vDataset.dataRows[1]['KOMENTAR2'], 'Hambar');
   });
+
+  it('parses Beef Teriyaki MS Forms 25-row descriptive export without splitting parentheticals or slashes, estimates sample codes, and supports .xls BIFF8', async () => {
+    // Reconstruct the exact 49-column MS Forms export from the reference fixture
+    const mdPath = path.resolve(
+      process.cwd(),
+      'public/assets/aistudio/Uji_Deskriptif_Beef_Teriyaki_18_Nov_2026_f9c87a34.md'
+    );
+    const md = fs.readFileSync(mdPath, 'utf-8');
+
+    const parseSectionTable = (heading: string): string[][] => {
+      const idx = md.indexOf(heading);
+      assert.ok(idx !== -1, `Missing section ${heading}`);
+      const slice = md.slice(idx).split('\n');
+      const rows: string[][] = [];
+      for (const line of slice.slice(1)) {
+        if (line.startsWith('## ') || line.startsWith('### ')) break;
+        if (!line.startsWith('|')) continue;
+        const cells = line.split('|').slice(1, -1).map((c) => c.trim());
+        if (cells.every((c) => /^-+$/.test(c))) continue;
+        rows.push(cells);
+      }
+      return rows;
+    };
+
+    const panelisRows = parseSectionTable('## 1. Data Panelis').slice(1);
+    const s1Table = parseSectionTable('### Sampel 1 (kolom L–W)');
+    const s1AttrHeaders = s1Table[0].slice(2); // 11 attributes + Komentar panelis
+    const s1Rows = s1Table.slice(1);
+    const s2Rows = parseSectionTable('### Sampel 2 (kolom X–AI)').slice(1);
+    const s3Rows = parseSectionTable('### Sampel 3 (kolom AJ–AU)').slice(1);
+    const prefRows = parseSectionTable('## 3. Preferensi Keseluruhan').slice(1);
+
+    assert.equal(panelisRows.length, 25);
+    assert.equal(s1AttrHeaders.length, 12);
+
+    const headers = [
+      'ID',
+      'Waktu mulai',
+      'Waktu selesai',
+      'Email',
+      'Nama',
+      'Waktu terakhir diubah',
+      'Tanggal Panel',
+      'Nama Panelis',
+      'Jenis Kelamin',
+      'Usia',
+      'Departemen',
+      ...s1AttrHeaders,
+      ...s1AttrHeaders.map((h) => `${h}2`),
+      ...s1AttrHeaders.map((h) => `${h}3`),
+      'Pilihlah produk yang paling disukai secara overall acceptance (penerimaan keseluruhan)',
+      'Alasan memilih sample tersebut',
+    ];
+
+    const aoaRows: (string | number)[][] = panelisRows.map((p, i) => {
+      const [id, nama, jk, usia, dept, tgl, mulai, selesai] = p;
+      const toScores = (cells: string[]) => [
+        ...cells.slice(2, 13).map((v) => Number(v)),
+        cells[13] || '',
+      ];
+      const prefStr = `${prefRows[i][2]};${prefRows[i][3]};${prefRows[i][4]};`;
+      const alasan = prefRows[i][5] || '';
+      return [
+        Number(id),
+        mulai,
+        selesai,
+        'anonymous',
+        '',
+        '',
+        tgl,
+        nama,
+        jk,
+        usia,
+        dept,
+        ...toScores(s1Rows[i]),
+        ...toScores(s2Rows[i]),
+        ...toScores(s3Rows[i]),
+        prefStr,
+        alasan,
+      ];
+    });
+
+    // 1) Test direct sheet import with filename hint
+    const sheet = { name: 'Sheet1', headers, rows: aoaRows };
+    const dataset = buildDatasetFromSheet(sheet, 'auto', 'hedonik', {
+      fileName: 'UJI DESKRIPTIF - BEEF TERIYAKI - 18 November 2026(1-25).xlsx',
+    });
+
+    assert.equal(dataset.isMsForms, true);
+    assert.equal(dataset.detectedLayout, 'horizontal');
+    assert.equal(dataset.detectedMode, 'deskriptif');
+    assert.equal(dataset.panelDate, '2026-11-18');
+    assert.equal(dataset.numSamples, 3);
+    assert.equal(dataset.activeVariables.length, 11);
+    assert.equal(dataset.dataRows.length, 25);
+
+    // Auto-estimation should identify the 3 blind codes and map Blok 1..3 accurately
+    assert.equal(dataset.sampleMappingEstimated, true);
+    assert.deepEqual(
+      [...(dataset.extractedPrefCodes || [])].sort(),
+      ['Kode 182', 'Kode 754', 'Kode 875']
+    );
+    assert.deepEqual(dataset.sampleNames, ['Kode 754', 'Kode 875', 'Kode 182']);
+
+    // Check first panelist scores, per-sample comments, preference & reason
+    const firstVar = dataset.activeVariables[0];
+    const firstCol = dataset.variableDefs[firstVar].hedonik;
+    assert.equal(dataset.dataRows[0]['Nama Panelis'], 'Nia Hanjani');
+    assert.equal(dataset.dataRows[0][firstCol], 1);
+    assert.equal(dataset.dataRows[0][`${firstCol}2`], 2);
+    assert.equal(dataset.dataRows[0][`${firstCol}3`], 4);
+    assert.equal(dataset.dataRows[0]['KOMENTAR'], 'Rasa oke tekstur hancur');
+    assert.equal(dataset.dataRows[0]['KOMENTAR2'], 'Hancur tekatur dagingnya');
+    assert.equal(
+      dataset.dataRows[0]['KOMENTAR3'],
+      'Tekstur daging cukup oke tapi glazing nya kurang sesuai dengan teriyaki hokben'
+    );
+    assert.equal(dataset.dataRows[0]['PREFERENSI'], 'Kode 182;Kode 754;Kode 875;');
+    assert.equal(dataset.dataRows[0]['ALASAN'], 'Tekstur lebih oke');
+
+    // 2) Test stripping MS Forms left metadata (ID..Waktu terakhir diubah) still yields 3 samples x 11 variables
+    const strippedSheet = {
+      name: 'Stripped',
+      headers: headers.slice(6),
+      rows: aoaRows.map((r) => r.slice(6)),
+    };
+    const strippedDataset = buildDatasetFromSheet(strippedSheet, 'auto', 'hedonik');
+    assert.equal(strippedDataset.detectedLayout, 'horizontal');
+    assert.equal(strippedDataset.numSamples, 3);
+    assert.equal(strippedDataset.activeVariables.length, 11);
+    assert.equal(strippedDataset.panelDate, '2026-11-18');
+    assert.deepEqual(strippedDataset.sampleNames, ['Kode 754', 'Kode 875', 'Kode 182']);
+
+    // 3) Test explicit modeOverride
+    const hedonikOverride = buildDatasetFromSheet(sheet, 'auto', 'deskriptif', {
+      fileName: 'UJI DESKRIPTIF - BEEF TERIYAKI.xlsx',
+      modeOverride: 'hedonik',
+    });
+    assert.equal(hedonikOverride.detectedMode, 'hedonik');
+
+    // 4) Test reading a real binary Excel 97-2003 (.xls / BIFF8) buffer via parseSpreadsheetBuffer
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...aoaRows]);
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const xlsBytes = XLSX.write(wb, { type: 'array', bookType: 'biff8' }) as ArrayBuffer;
+    const parsedSheets = await parseSpreadsheetBuffer(
+      xlsBytes,
+      'UJI DESKRIPTIF - BEEF TERIYAKI - 18 November 2026.xls'
+    );
+    assert.equal(parsedSheets.length, 1);
+    const xlsDataset = buildDatasetFromSheet(parsedSheets[0], 'auto', 'hedonik', {
+      fileName: 'UJI DESKRIPTIF - BEEF TERIYAKI - 18 November 2026.xls',
+    });
+    assert.equal(xlsDataset.isMsForms, true);
+    assert.equal(xlsDataset.numSamples, 3);
+    assert.equal(xlsDataset.activeVariables.length, 11);
+    assert.equal(xlsDataset.dataRows.length, 25);
+    assert.equal(xlsDataset.panelDate, '2026-11-18');
+    assert.deepEqual(xlsDataset.sampleNames, ['Kode 754', 'Kode 875', 'Kode 182']);
+  });
+
+  it('normalizes both DD/MM/YYYY and MM/DD/YYYY date strings cleanly', () => {
+    assert.equal(normalizePanelDate('18/11/2026'), '2026-11-18');
+    assert.equal(normalizePanelDate('11/18/2026'), '2026-11-18');
+    assert.equal(normalizePanelDate('18/11/26'), '2026-11-18');
+    assert.equal(normalizePanelDate('2026-11-18'), '2026-11-18');
+    assert.equal(normalizePanelDate(46205), '2026-07-02');
+  });
 });
+
 

@@ -417,6 +417,8 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
   const [sheets, setSheets] = useState<ParsedSheet[]>([]);
   const [selectedSheetIdx, setSelectedSheetIdx] = useState(0);
   const [layoutChoice, setLayoutChoice] = useState<ImportLayout>('auto');
+  const [modeChoice, setModeChoice] = useState<'auto' | TestMode>('auto');
+  const [manualSampleEdit, setManualSampleEdit] = useState(false);
   const [preview, setPreview] = useState<ImportedDataset | null>(null);
   const [draftSampleNames, setDraftSampleNames] = useState<string[]>([]);
   const [draftPanelDate, setDraftPanelDate] = useState('');
@@ -429,6 +431,8 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
       setSheets([]);
       setSelectedSheetIdx(0);
       setLayoutChoice('auto');
+      setModeChoice('auto');
+      setManualSampleEdit(false);
       setPreview(null);
       setDraftSampleNames([]);
       setDraftPanelDate('');
@@ -445,10 +449,14 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
       return;
     }
     try {
-      const ds = buildDatasetFromSheet(sheet, layoutChoice, currentMode);
+      const ds = buildDatasetFromSheet(sheet, layoutChoice, currentMode, {
+        fileName,
+        modeOverride: modeChoice === 'auto' ? undefined : modeChoice,
+      });
       setPreview(ds);
       setDraftSampleNames([...ds.sampleNames]);
       setDraftPanelDate(ds.panelDate || '');
+      setManualSampleEdit(false);
       setErrorMsg('');
     } catch (err) {
       setPreview(null);
@@ -456,7 +464,7 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
       setDraftPanelDate('');
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memetakan kolom sheet ini.');
     }
-  }, [sheets, selectedSheetIdx, layoutChoice, currentMode]);
+  }, [sheets, selectedSheetIdx, layoutChoice, modeChoice, currentMode, fileName]);
 
   const handleFileChange = async (file: File) => {
     setLoading(true);
@@ -482,8 +490,8 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
   return (
     <ModalShell
       open={open}
-      title="Import Langsung Excel (.xlsx) / CSV"
-      subtitle="Mendukung ekspor mentah Microsoft Forms, format Horizontal (WebSPSS), & format Vertikal"
+      title="Import Langsung Excel (.xlsx / .xls) / CSV"
+      subtitle="Mendukung ekspor mentah Microsoft Forms, Excel 97–2003 (.xls), format Horizontal, & Vertikal"
       onClose={onClose}
       maxWidthClass="max-w-2xl"
       footer={
@@ -524,14 +532,14 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
         <label className="flex flex-col items-center justify-center p-5 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/50 hover:border-blue-500 transition-colors cursor-pointer text-center">
           <Upload className="w-6 h-6 text-blue-600 dark:text-blue-400 mb-1.5" />
           <div className="font-semibold text-slate-800 dark:text-slate-100">
-            {fileName ? `File dipilih: ${fileName}` : 'Pilih file Excel (.xlsx) atau CSV (.csv)'}
+            {fileName ? `File dipilih: ${fileName}` : 'Pilih file Excel (.xlsx / .xls) atau CSV (.csv)'}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            Otomatis membersihkan header MS Forms (Skala 1-5), baris rata-rata, &amp; memetakan blok sampel A/B/C
+            Otomatis membaca MS Forms, mengabaikan kolom metadata kiri, mengambil Tanggal Panel, &amp; memetakan blok sampel + komentar
           </div>
           <input
             type="file"
-            accept=".xlsx,.csv,.tsv,.txt"
+            accept=".xlsx,.xls,.xlsb,.ods,.csv,.tsv,.txt"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -581,6 +589,28 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
                 ))}
               </div>
             </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">Mode Uji:</span>
+              <div className="inline-flex rounded border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
+                {(['auto', 'hedonik', 'deskriptif'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setModeChoice(m)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                      modeChoice === m
+                        ? m === 'deskriptif'
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-blue-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {m === 'auto' ? 'Otomatis' : m === 'hedonik' ? 'Hedonik' : 'Deskriptif'}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
@@ -626,9 +656,16 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
             {/* Editable sample codes & panel date */}
             <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-700 dark:text-slate-200">
-                  Pemetaan Kode / Nama Sampel &amp; Tanggal Panel
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    Pemetaan Kode / Nama Sampel &amp; Tanggal Panel
+                  </span>
+                  {preview.sampleMappingEstimated && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      Estimasi otomatis ({preview.sampleMappingConfidence || 'sedang'}) — silakan cek
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-1.5">
                   <label htmlFor="import-panel-date" className="text-[11px] text-slate-500">
                     Tanggal Panel:
@@ -644,30 +681,85 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {draftSampleNames.map((name, idx) => {
-                  const letter = ['A', 'B', 'C', 'D', 'E'][idx] || String(idx + 1);
-                  return (
-                    <div key={idx} className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold px-1.5 py-1 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
-                        Blok {idx + 1} ({letter})
-                      </span>
-                      <input
-                        type="text"
-                        aria-label={`Nama Sampel Blok ${idx + 1} (${letter})`}
-                        value={name}
-                        onChange={(e) =>
-                          setDraftSampleNames((prev) =>
-                            prev.map((v, i) => (i === idx ? e.target.value : v))
-                          )
-                        }
-                        placeholder={`Kode Sampel ${letter}`}
-                        className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+              {preview.extractedPrefCodes &&
+              preview.extractedPrefCodes.length === preview.numSamples &&
+              draftSampleNames.length === preview.numSamples &&
+              draftSampleNames.every((n) => preview.extractedPrefCodes!.includes(n)) &&
+              !manualSampleEdit ? (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {draftSampleNames.map((name, idx) => {
+                      const letter = ['A', 'B', 'C', 'D', 'E'][idx] || String(idx + 1);
+                      return (
+                        <div key={idx} className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold px-1.5 py-1 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
+                            Blok {idx + 1} ({letter})
+                          </span>
+                          <select
+                            aria-label={`Nama Sampel Blok ${idx + 1} (${letter})`}
+                            value={name}
+                            onChange={(e) => {
+                              const picked = e.target.value;
+                              setDraftSampleNames((prev) => {
+                                const next = [...prev];
+                                const existingIdx = next.indexOf(picked);
+                                if (existingIdx !== -1 && existingIdx !== idx) {
+                                  // Auto-swap so duplicate sample codes cannot occur accidentally
+                                  next[existingIdx] = next[idx];
+                                }
+                                next[idx] = picked;
+                                return next;
+                              });
+                            }}
+                            className="flex-1 min-w-0 h-7 px-2 text-xs font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                          >
+                            {preview.extractedPrefCodes!.map((code) => (
+                              <option key={code} value={code}>
+                                {code}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between text-[10.5px] text-slate-500 dark:text-slate-400">
+                    <span>Memilih kode di satu blok otomatis menukar posisi blok lainnya agar tidak duplikat.</span>
+                    <button
+                      type="button"
+                      onClick={() => setManualSampleEdit(true)}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-medium shrink-0 ml-2 cursor-pointer"
+                    >
+                      Ketik manual
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {draftSampleNames.map((name, idx) => {
+                    const letter = ['A', 'B', 'C', 'D', 'E'][idx] || String(idx + 1);
+                    return (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold px-1.5 py-1 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
+                          Blok {idx + 1} ({letter})
+                        </span>
+                        <input
+                          type="text"
+                          aria-label={`Nama Sampel Blok ${idx + 1} (${letter})`}
+                          value={name}
+                          onChange={(e) =>
+                            setDraftSampleNames((prev) =>
+                              prev.map((v, i) => (i === idx ? e.target.value : v))
+                            )
+                          }
+                          placeholder={`Kode Sampel ${letter}`}
+                          className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="text-[11px] text-slate-600 dark:text-slate-400">
