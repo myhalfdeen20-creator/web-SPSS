@@ -1,79 +1,272 @@
 import express from 'express';
 import path from 'path';
 import dotenv from 'dotenv';
+
 dotenv.config();
 
 const app = express();
 const PORT = process.env.NODE_ENV === 'production' ? (process.env.PORT || 3000) : 3001;
 
 app.use(express.json({ limit: '10mb' }));
-
-// Serve static files from the 'dist' directory
 app.use(express.static(path.join(process.cwd(), 'dist')));
 
-const userRateLimits = new Map();
+interface RateLimitEntry {
+  count: number;
+  resetTime: number;
+}
 
-// Systematic rule-based guide endpoint (0 AI / 0 tokens)
+interface ChatAction {
+  label: string;
+  action:
+    | 'run_standard'
+    | 'run_pro'
+    | 'export_excel'
+    | 'export_summary_pdf'
+    | 'open_variables'
+    | 'open_target'
+    | 'open_import'
+    | 'toggle_mode'
+    | 'add_row'
+    | 'load_sample_1'
+    | 'load_sample_2'
+    | 'load_sample_4'
+    | 'load_sample_5'
+    | 'explain_last'
+    | 'quick_reply';
+  payload?: string;
+  variant?: 'primary' | 'amber' | 'emerald' | 'rose' | 'neutral';
+}
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const userRateLimits = new Map<string, RateLimitEntry>();
+
+function pruneExpiredRateLimits(now: number): void {
+  for (const [key, entry] of userRateLimits.entries()) {
+    if (now > entry.resetTime) {
+      userRateLimits.delete(key);
+    }
+  }
+}
+
+setInterval(() => pruneExpiredRateLimits(Date.now()), 5 * 60_000).unref();
+
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, userId } = req.body;
-    if (!userRateLimits.has(userId)) {
-      userRateLimits.set(userId, { count: 0, resetTime: Date.now() + 60000 });
+    const { messages, message, userId } = req.body || {};
+    const uid = String(userId || req.ip || 'anon');
+    const now = Date.now();
+
+    if (userRateLimits.size > 500) {
+      pruneExpiredRateLimits(now);
     }
-    const limit = userRateLimits.get(userId);
-    if (Date.now() > limit.resetTime) {
-      limit.count = 0;
-      limit.resetTime = Date.now() + 60000;
+
+    let limit = userRateLimits.get(uid);
+    if (!limit || now > limit.resetTime) {
+      limit = { count: 0, resetTime: now + RATE_LIMIT_WINDOW_MS };
+      userRateLimits.set(uid, limit);
     }
     if (limit.count >= 60) {
-      return res.status(429).json({ error: "Terlalu banyak permintaan dalam 1 menit. Silakan tunggu sebentar." });
+      return res.status(429).json({
+        error: 'Terlalu banyak permintaan dalam 1 menit. Silakan tunggu sebentar.',
+      });
     }
     limit.count++;
 
-    const lastMessage = Array.isArray(messages) && messages.length > 0
-      ? String(messages[messages.length - 1].content || "").toLowerCase()
-      : "";
+    const lastMessage =
+      typeof message === 'string' && message.trim()
+        ? message.toLowerCase()
+        : Array.isArray(messages) && messages.length > 0
+          ? String(messages[messages.length - 1].content || '').toLowerCase()
+          : '';
 
-    let responseText = "";
+    let text = '';
+    let actions: ChatAction[] = [];
 
-    if (lastMessage.includes("analisis lengkap") || lastMessage.includes("pilih uji") || lastMessage.includes("jalankan analisis") || lastMessage.includes("proses analisis") || lastMessage.includes("cara analisis") || (lastMessage.includes("lengkap") && lastMessage.includes("profesional"))) {
-      responseText = "Panduan Memilih & Menjalankan **Analisis**:\n1. **🚀 Lengkap (One-Way ANOVA)**: Cocok untuk pemeriksaan cepat perbedaan antar sampel tanpa cek asumsi normalitas/homogenitas.\n2. **🏆 Profesional (Rekomendasi)**: Otomatis memeriksa normalitas (**Shapiro-Wilk**) & homogenitas (**Levene**), menjalankan **Two-Way ANOVA RCBD**, dan otomatis beralih ke **Friedman** jika asumsi tidak terpenuhi.\n3. **🎯 Mode QC (1 Sampel)**: Aktif otomatis saat memilih **1 Sampel** untuk membandingkan skor aktual terhadap nilai target standar.\n\n<div class=\"flex gap-2 mt-2\"><button onclick=\"runAnalysisWithAssumptionCheck(false)\" class=\"flex-1 px-2 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-md shadow-sm text-[10px] font-bold transition\">🚀 LENGKAP</button><button onclick=\"runAnalysisWithAssumptionCheck(true)\" class=\"flex-1 px-2 py-1.5 bg-amber-500 hover:bg-amber-600 text-amber-950 rounded-md shadow-sm text-[10px] font-bold transition\">🏆 PROFESIONAL</button></div>";
-    } else if (lastMessage.includes("ekspor") || lastMessage.includes("export") || lastMessage.includes("excel") || lastMessage.includes("pdf") || lastMessage.includes("csv") || lastMessage.includes("download")) {
-      responseText = "Panduan **Ekspor & Laporan**:\n- **📊 Export Excel Lengkap**: Menghasilkan workbook lengkap (Data Mentah, Statistik Deskriptif, ANOVA, Friedman, Duncan, Hedonik N%, Somers' d, Crosstab SPSS, Preferensi, T2B, & Kesimpulan).\n- **📋 Summary Excel**: Menghasilkan laporan ringkas 5 sheet (Informasi & Target, Signifikansi, Spider Web, Preferensi, Kesimpulan).\n- **📄 Summary PDF / PDF Lengkap**: Mencetak laporan ringkas beserta grafik radar/bar tanpa perlu pop-up.\n- **🧾 CSV / Save Project (.json)**: Menyimpan data mentah atau seluruh proyek.\n\n<div class=\"flex gap-2 mt-2\"><button onclick=\"downloadExcel()\" class=\"flex-1 px-2 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold\">📊 EXCEL</button><button onclick=\"downloadSummaryPDF()\" class=\"flex-1 px-2 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[10px] font-bold\">📄 SUMMARY PDF</button></div>";
-    } else if (lastMessage.includes("toolbar") || lastMessage.includes("navigasi")) {
-      responseText = "Navigasi **Toolbar** WebSPSS:\n- **📦 Preset (1–5 Sampel)**: Memuat template contoh data.\n- **⚙️ Variabel**: Mengelola, menambah, menghapus, atau mengurutkan atribut sensoris.\n- **🎯 Target**: Mengatur target perbandingan (`B >= A`) atau target nilai QC (1 Sampel).\n- **🚀 Lengkap / 🏆 Profesional**: Menjalankan analisis statistik.\n- **➕ Baris / ➖ Baris**: Menambah atau menghapus baris panelis di Data Editor.\n\n<div class=\"flex gap-2 mt-2\"><button onclick=\"openVariableManager()\" class=\"flex-1 px-2 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded shadow text-[10px] font-bold\">⚙️ BUKA VARIABEL</button><button onclick=\"addRow()\" class=\"flex-1 px-2 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded shadow text-[10px] font-bold\">➕ TAMBAH BARIS</button></div>";
-    } else if (lastMessage.includes("variabel") || lastMessage.includes("atribut")) {
-      responseText = "Cara mengatur **Variabel / Atribut**:\n1. Klik tombol **⚙️ Variabel** pada panel Parameter di kanan atas.\n2. Tambah atribut baru (**➕ Tambah**), ubah label tampilan/nama kolom, urutkan (**▲ / ▼**), atau hapus (**✕**).\n3. Klik **✅ Terapkan** — data yang sudah diinput tetap aman meski nama kolom diubah.\n\n<button onclick=\"openVariableManager()\" class=\"mt-2 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-md shadow-sm text-[10px] font-bold transition w-full\">⚙️ BUKA KELOLA VARIABEL</button>";
-    } else if (lastMessage.includes("target") || lastMessage.includes("qc") || lastMessage.includes("gold standard")) {
-      responseText = "Cara menggunakan **🎯 Target**:\n1. Klik tombol **🎯 Target** pada panel Parameter di kanan atas (tersedia di mode Hedonik maupun Deskriptif).\n2. Untuk **2–5 Sampel**, masukkan formula perbandingan seperti `B >= A` atau `B, C >= A`.\n3. Untuk **1 Sampel (QC Mode)**, masukkan angka target skala 1–5 (contoh: `4.0`).\n4. Klik **💾 Simpan Target** untuk mengevaluasi pencapaian target pada Summary & grafik QC.\n\n<button onclick=\"openTargetModal()\" class=\"mt-2 px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white rounded-md shadow-sm text-[10px] font-bold transition w-full\">🎯 BUKA PENGATURAN TARGET</button>";
-    } else if (lastMessage.includes("mode") || lastMessage.includes("hedonik") || lastMessage.includes("deskriptif")) {
-      responseText = "Cara mengubah **Mode Uji**:\n1. Klik tombol **🔄 Ubah Mode** di kanan atas layar (skor data panelis tetap terjaga saat berganti mode).\n2. **Mode HEDONIK**: Uji tingkat kesukaan (skala 1–5: Sangat Tidak Suka → Sangat Suka), termasuk analisis T2B dan korelasi Somers' d.\n3. **Mode DESKRIPTIF**: Uji intensitas atribut (skala 1–5: Sangat Lemah → Sangat Kuat).\n\n<button onclick=\"toggleTestMode()\" class=\"mt-2 px-3 py-1.5 bg-gradient-to-r from-blue-600 to-teal-600 hover:opacity-90 text-white rounded-md shadow-sm text-[10px] font-bold transition w-full\">🔄 UBAH MODE SEKARANG</button>";
-    } else if (lastMessage.includes("upload") || lastMessage.includes("paste") || lastMessage.includes("data") || lastMessage.includes("load") || lastMessage.includes("save") || lastMessage.includes("baris")) {
-      responseText = "Panduan **Input & Kelola Data**:\n1. **Copy-Paste Excel**: Seleksi sel di Excel lalu tekan `Ctrl+V` langsung pada sel tabel WebSPSS.\n2. **Save / Load Project**: Gunakan **💾 Save Project** dan **📂 Load Project** untuk menyimpan/memuat file `.json`.\n3. **Tambah/Hapus Panelis**: Klik **➕ Baris** / **➖ Baris** di toolbar.\n\n<div class=\"flex gap-2 mt-2\"><button onclick=\"addRow()\" class=\"flex-1 px-2 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded shadow text-[10px] font-bold\">➕ TAMBAH BARIS</button><button onclick=\"loadSample4()\" class=\"flex-1 px-2 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded shadow text-[10px] font-bold\">📦 MUAT CONTOH 4 SAMPEL</button></div>";
-    } else if (lastMessage.includes("metode") || lastMessage.includes("metodologi") || lastMessage.includes("statistik") || lastMessage.includes("anova") || lastMessage.includes("friedman") || lastMessage.includes("duncan") || lastMessage.includes("somers") || lastMessage.includes("t2b") || lastMessage.includes("normalitas") || lastMessage.includes("levene")) {
-      responseText = "Metode statistik yang digunakan WebSPSS:\n- **One-Way / Two-Way ANOVA RCBD**: Uji parametrik untuk melihat perbedaan nyata antar sampel (signifikan jika `p < 0.05`).\n- **Shapiro-Wilk & Levene (Mode Profesional)**: Cek normalitas dan homogenitas varians, dengan auto-fallback ke **Friedman Test** jika asumsi tidak terpenuhi.\n- **Duncan Post Hoc**: Pengelompokan notasi huruf (`a`, `b`, `c`) untuk melihat pasangan sampel yang berbeda nyata.\n- **Somers' d & Driver of Liking**: Mengukur atribut sensoris mana yang paling memengaruhi **Overall Liking**.\n- **Top 2 Box (T2B)**: Persentase panelis yang memberi skor `4–5` (Suka/Sangat Suka).";
-    } else if (lastMessage.includes("template") || lastMessage.includes("contoh") || lastMessage.includes("format") || lastMessage.includes("preset") || lastMessage.includes("sampel")) {
-      responseText = "Anda dapat memuat contoh template data melalui tombol preset **1–5 Sampel** di panel kontrol atas, atau langsung klik preset di bawah ini:\n\n<div class=\"flex gap-1.5 mt-2\"><button onclick=\"loadSample2()\" class=\"flex-1 px-2 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded text-[10px] font-bold\">2 Sampel</button><button onclick=\"loadSample4()\" class=\"flex-1 px-2 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-[10px] font-bold\">4 Sampel</button><button onclick=\"loadSample5()\" class=\"flex-1 px-2 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[10px] font-bold\">5 Sampel</button></div>";
-    } else if (lastMessage.includes("menu") || lastMessage.includes("fitur") || lastMessage.includes("fungsi")) {
-      responseText = "Peta Menu Utama WebSPSS:\n1. **Data Editor (Kiri)**: Input tabel panelis, copy-paste Excel, tambah/hapus baris, Load/Save `.json`.\n2. **Panel Kontrol (Atas)**: Preset 1–5 sampel, nama sampel, Pengelola Variabel, Target, Ubah Mode (Hedonik/Deskriptif), Eksekusi Analisis.\n3. **Output & Summary Viewer (Kanan)**: Hasil statistik lengkap, Summary Report, Spider Web Chart, & Ekspor Excel/PDF/CSV.";
-    } else if (lastMessage.includes("cara") || lastMessage.includes("penggunaan") || lastMessage.includes("pakai") || lastMessage.includes("langkah") || lastMessage.includes("tutorial") || lastMessage.includes("alur") || lastMessage.includes("mulai")) {
-      responseText = "Alur Penggunaan WebSPSS (4 Langkah Sistematis):\n1. **Siapkan Data**: Pilih preset **1–5 Sampel**, paste dari Excel (`Ctrl+V`), atau ketik skor panelis.\n2. **Atur Parameter (Opsional)**: Sesuaikan **⚙️ Variabel**, **🎯 Target**, dan **🔄 Mode Uji**.\n3. **Jalankan Analisis**: Klik **🏆 Profesional** (direkomendasikan) atau **🚀 Lengkap**.\n4. **Baca & Ekspor**: Klik **📊 Jelaskan Hasil Terakhir** untuk ringkasan otomatis, lalu unduh Excel/PDF.\n\n<div class=\"flex gap-2 mt-2\"><button onclick=\"runAnalysisWithAssumptionCheck(true)\" class=\"flex-1 px-2 py-1.5 bg-amber-500 hover:bg-amber-600 text-amber-950 rounded shadow text-[10px] font-bold\">🏆 JALANKAN PROFESIONAL</button><button onclick=\"explainLastAnalysisSystematic()\" class=\"flex-1 px-2 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded shadow text-[10px] font-bold\">📊 BACA HASIL</button></div>";
-    } else if (lastMessage.includes("halo") || lastMessage.includes("hai") || lastMessage.includes("hi") || lastMessage.includes("bantuan") || lastMessage.includes("help")) {
-      responseText = "Halo! Saya **Panduan Sistematis WebSPSS** (100% lokal & tanpa AI). Silakan pilih topik bantuan cepat di bawah ini atau ketik kata kunci (misal: *cara analisis*, *target*, *variabel*, *ekspor*, *metode*):\n\n<div class=\"flex flex-wrap gap-1.5 mt-2\"><button onclick=\"sendQuickReply('Jelaskan cara penggunaan aplikasi ini secara singkat.')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">📚 Alur Kerja</button><button onclick=\"sendQuickReply('Cara menggunakan Analisis Lengkap')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">🔬 Pilih Uji</button><button onclick=\"sendQuickReply('Cara menggunakan Target')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">🎯 Target</button><button onclick=\"sendQuickReply('Panduan Ekspor Excel dan PDF')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">💾 Ekspor</button></div>";
-    } else if (lastMessage.includes("terima kasih") || lastMessage.includes("makasih") || lastMessage.includes("thanks")) {
-      responseText = "Sama-sama! Semoga analisis data sensori Anda berjalan lancar.";
+    if (
+      lastMessage.includes('analisis lengkap') ||
+      lastMessage.includes('pilih uji') ||
+      lastMessage.includes('jalankan analisis') ||
+      lastMessage.includes('proses analisis') ||
+      lastMessage.includes('cara analisis') ||
+      (lastMessage.includes('lengkap') && lastMessage.includes('profesional'))
+    ) {
+      text =
+        'Panduan Memilih & Menjalankan **Analisis**:\n' +
+        '1. **Metode Statistik (Sidebar)**: Pilih **One-Way ANOVA + Duncan (IBM SPSS)** sebagai default standar R&D, atau **Auto-Fallback** bila ingin sistem otomatis beralih ke **Friedman / Two-Way RCBD** saat asumsi normalitas (**Shapiro-Wilk**) / homogenitas (**Levene**) tidak terpenuhi.\n' +
+        '2. **Standar vs Profesional**: Mode **Profesional** melengkapi analisis dengan uji asumsi, **Wilcoxon (k=2)**, **Cronbach Alpha**, dan korelasi **Spearman**.\n' +
+        '3. **Mode 1 Sampel**: Otomatis aktif saat memilih **1 Sampel**. Jika Target QC aktif akan dijalankan **One-Sample t-test**; jika Target dinonaktifkan tampil sebagai **Profil Deskriptif 1 Sampel**.';
+      actions = [
+        { label: 'Jalankan Lengkap', action: 'run_standard', variant: 'primary' },
+        { label: 'Jalankan Profesional', action: 'run_pro', variant: 'amber' },
+      ];
+    } else if (
+      lastMessage.includes('import') ||
+      lastMessage.includes('unggah') ||
+      lastMessage.includes('xlsx') ||
+      lastMessage.includes('file excel')
+    ) {
+      text =
+        'Panduan **Smart Import Excel / CSV**:\n' +
+        '1. Klik tombol **Import Excel** di toolbar Data Editor.\n' +
+        '2. Pilih file `.xlsx` atau `.csv` (mendukung ekspor **MS Forms**, format **Horizontal** WebSPSS, maupun format **Vertikal** 1 baris = 1 panelis × 1 sampel).\n' +
+        '3. Aplikasi otomatis mendeteksi sampel, atribut sensoris, tanggal pengujian, kolom `KOMENTAR` per sampel, demografi, `PREFERENSI`, dan `ALASAN`.';
+      actions = [{ label: 'Buka Import Excel/CSV', action: 'open_import', variant: 'emerald' }];
+    } else if (
+      lastMessage.includes('ekspor') ||
+      lastMessage.includes('export') ||
+      lastMessage.includes('excel') ||
+      lastMessage.includes('pdf') ||
+      lastMessage.includes('docx') ||
+      lastMessage.includes('word') ||
+      lastMessage.includes('lhp') ||
+      lastMessage.includes('csv') ||
+      lastMessage.includes('download')
+    ) {
+      text =
+        'Panduan **Ekspor & Laporan**:\n' +
+        '- **LHP (.docx)**: Laporan Hasil Pengujian Word resmi siap cetak (header kop PT Eka Bogainti, metadata dinamis, tabel ANOVA & Duncan, Spider Plot resolusi tinggi, Uji Ranking, Tabel 12 komentar kualitatif, kesimpulan & tanda tangan; otomatis menyesuaikan 1-sampel maupun mode tanpa target).\n' +
+        '- **Summary Excel (.xlsx)**: Workbook eksekutif multi-tab (Summary, Raw Data, Statistik, Duncan, Spider Web, Komentar).\n' +
+        '- **Excel Lengkap (.xlsx)**: Workbook teknis lengkap (11 sheet multi-sampel / 4 sheet 1-sampel) beserta grafik Spider Plot.\n' +
+        '- **PDF Lengkap & Summary PDF**: Cetak bersih langsung lewat iframe tanpa pop-up.\n' +
+        '- **CSV / Save Project (.json)**: Menyimpan data mentah atau seluruh proyek.';
+      actions = [
+        { label: 'Ekspor Excel', action: 'export_excel', variant: 'emerald' },
+        { label: 'Summary PDF', action: 'export_summary_pdf', variant: 'rose' },
+      ];
+    } else if (lastMessage.includes('toolbar') || lastMessage.includes('navigasi')) {
+      text =
+        'Navigasi **Panel Kontrol** WebSPSS:\n' +
+        '- **Nama Proyek & Tanggal Pengujian**: Menentukan judul laporan, tanggal di Summary Excel, dan Halaman 1 LHP (`.docx`).\n' +
+        '- **Preset (1–5 Sampel)**: Memuat template contoh data (otomatis menyesuaikan Target dan dapat di-Undo).\n' +
+        '- **Variabel**: Tambah, ubah, urutkan, atau hapus atribut sensoris.\n' +
+        '- **Target**: Atur formula benchmark (`B >= A` / `B, C >= A`), nilai target QC (`1–5`), atau **nonaktifkan target** untuk uji komparatif murni.\n' +
+        '- **Standar / Profesional**: Eksekusi analisis statistik selaras IBM SPSS.';
+      actions = [
+        { label: 'Kelola Variabel', action: 'open_variables', variant: 'neutral' },
+        { label: 'Import Excel', action: 'open_import', variant: 'emerald' },
+      ];
+    } else if (lastMessage.includes('variabel') || lastMessage.includes('atribut')) {
+      text =
+        'Cara mengatur **Variabel / Atribut**:\n' +
+        '1. Klik tombol **Variabel** pada panel Parameter.\n' +
+        '2. Tambah atribut baru, ubah label tampilan atau nama kolom, urutkan naik/turun, atau hapus.\n' +
+        '3. Klik **Terapkan** — data yang sudah terisi serta kolom komentar per sampel tetap terjaga.';
+      actions = [{ label: 'Buka Kelola Variabel', action: 'open_variables', variant: 'primary' }];
+    } else if (lastMessage.includes('target') || lastMessage.includes('qc') || lastMessage.includes('gold standard')) {
+      text =
+        'Cara menggunakan **Target Benchmark & Mode Tanpa Target**:\n' +
+        '1. Untuk **2–5 Sampel**, masukkan formula perbandingan seperti `B >= A` atau `B, C >= A` (atau gunakan kode sampel seperti `875, 754 >= 182`).\n' +
+        '2. Untuk **1 Sampel**, masukkan angka target skala 1–5 (misal `4.0`) untuk menjalankan **One-Sample t-test**.\n' +
+        '3. **Target Opsional**: Anda bisa **menonaktifkan** toggle Target jika pengujian bersifat komparatif murni atau profil deskriptif tanpa standar — seluruh tabel, Summary, Excel, PDF, dan LHP (`.docx`) akan otomatis menyesuaikan.';
+      actions = [
+        { label: 'Buka Pengaturan Target', action: 'open_target', variant: 'primary' },
+        { label: 'Coba Preset 1 Sampel (QC)', action: 'load_sample_1', variant: 'neutral' },
+      ];
+    } else if (lastMessage.includes('mode') || lastMessage.includes('hedonik') || lastMessage.includes('deskriptif')) {
+      text =
+        'Cara mengubah **Mode Uji**:\n' +
+        '1. Pilih **Hedonik** atau **Deskriptif** di sidebar (skor panelis tetap aman).\n' +
+        '2. **Mode Hedonik**: Skala 1–5 (Sangat Tidak Suka → Sangat Suka), mencakup **Joint T2B** (Atribut ≥ 4 & Target ≥ 4) dan korelasi **Somers d**.\n' +
+        '3. **Mode Deskriptif**: Skala 1–5 (Sangat Lemah → Sangat Kuat) untuk pemetaan intensitas atribut.';
+      actions = [{ label: 'Ubah Mode Uji', action: 'toggle_mode', variant: 'primary' }];
+    } else if (
+      lastMessage.includes('upload') ||
+      lastMessage.includes('paste') ||
+      lastMessage.includes('data') ||
+      lastMessage.includes('load') ||
+      lastMessage.includes('save') ||
+      lastMessage.includes('baris')
+    ) {
+      text =
+        'Panduan **Input & Kelola Data**:\n' +
+        '1. **Import Excel / CSV**: Klik **Import Excel** untuk memuat `.xlsx`/`.csv` dan mengisi variabel otomatis.\n' +
+        '2. **Copy-Paste Excel**: Seleksi sel di Excel lalu tekan `Ctrl+V` di tabel Data Editor (kolom teks seperti `PREFERENSI` dan `ALASAN` aman dari pemotongan angka).\n' +
+        '3. **Save / Load Project**: Simpan seluruh konfigurasi dan data ke berkas `.json`.';
+      actions = [
+        { label: 'Import Excel', action: 'open_import', variant: 'emerald' },
+        { label: 'Tambah Baris', action: 'add_row', variant: 'neutral' },
+      ];
+    } else if (
+      lastMessage.includes('metode') ||
+      lastMessage.includes('metodologi') ||
+      lastMessage.includes('statistik') ||
+      lastMessage.includes('anova') ||
+      lastMessage.includes('friedman') ||
+      lastMessage.includes('duncan') ||
+      lastMessage.includes('somers') ||
+      lastMessage.includes('t2b') ||
+      lastMessage.includes('normalitas') ||
+      lastMessage.includes('levene') ||
+      lastMessage.includes('wilcoxon')
+    ) {
+      text =
+        'Metode statistik selaras **IBM SPSS** di WebSPSS:\n' +
+        '- **Shapiro-Wilk (Royston AS R94)** & **Levene (Mean-based, exact p)**: Uji asumsi parametrik di Mode Profesional.\n' +
+        '- **One-Way / Two-Way ANOVA RCBD**: Uji parametrik dengan exact F p-value dan Effect Size (η², ω²).\n' +
+        '- **Friedman Test (Global Fallback)**: Koreksi ties + exact Chi-Square p-value saat asumsi tidak terpenuhi.\n' +
+        '- **Duncan Post Hoc (SPSS Protection Rule)**: Tabel kritis lengkap mulai `df = 1` + subset `Sig.`.\n' +
+        '- **Wilcoxon Signed-Rank & Paired t-test (k=2)**: Uji berpasangan untuk 2 sampel.\n' +
+        '- **One-Sample t-test (QC 1 Sampel)**: Menguji perbedaan mean aktual terhadap nilai target.\n' +
+        '- **Somers d (Directional & Symmetric)** & **Joint T2B** (Atribut ≥ 4 & Target ≥ 4).';
+    } else if (
+      lastMessage.includes('template') ||
+      lastMessage.includes('contoh') ||
+      lastMessage.includes('format') ||
+      lastMessage.includes('preset') ||
+      lastMessage.includes('sampel')
+    ) {
+      text = 'Pilih contoh preset data di bawah ini untuk langsung mencoba analisis:';
+      actions = [
+        { label: '1 Sampel (QC)', action: 'load_sample_1', variant: 'neutral' },
+        { label: '2 Sampel', action: 'load_sample_2', variant: 'neutral' },
+        { label: '4 Sampel', action: 'load_sample_4', variant: 'primary' },
+        { label: '5 Sampel', action: 'load_sample_5', variant: 'neutral' },
+      ];
+    } else if (
+      lastMessage.includes('cara') ||
+      lastMessage.includes('penggunaan') ||
+      lastMessage.includes('pakai') ||
+      lastMessage.includes('langkah') ||
+      lastMessage.includes('tutorial') ||
+      lastMessage.includes('alur') ||
+      lastMessage.includes('mulai')
+    ) {
+      text =
+        'Alur Penggunaan WebSPSS (4 Langkah):\n' +
+        '1. **Siapkan Data**: Import file `.xlsx`/`.csv`, pilih preset **1–5 Sampel**, atau paste dari Excel (`Ctrl+V`). Skor di luar skala 1–5 otomatis ditandai merah.\n' +
+        '2. **Atur Parameter**: Isi **Nama Proyek** & **Tanggal Pengujian**, sesuaikan nama sampel, **Variabel**, **Metode Statistik**, serta **Target** (bisa dinonaktifkan jika tidak ada standar).\n' +
+        '3. **Jalankan Analisis**: Klik **Analisis Profesional** atau **Analisis Standar**.\n' +
+        '4. **Tinjau & Ekspor**: Buka **Executive Summary**, lalu ekspor ke **LHP (.docx)**, **Summary Excel**, **Excel Lengkap**, atau **PDF**.';
+      actions = [
+        { label: 'Jalankan Profesional', action: 'run_pro', variant: 'amber' },
+        { label: 'Baca Hasil Terakhir', action: 'explain_last', variant: 'primary' },
+      ];
+    } else if (
+      lastMessage.includes('terima kasih') ||
+      lastMessage.includes('makasih') ||
+      lastMessage.includes('thanks')
+    ) {
+      text = 'Sama-sama! Semoga analisis data sensori Anda berjalan lancar dan akurat.';
     } else {
-      responseText = "Topik tidak ditemukan. Pilih menu panduan sistematis di bawah ini atau ketik kata kunci seperti **alur**, **variabel**, **target**, **mode**, **metode**, atau **ekspor**:\n\n<div class=\"flex flex-wrap gap-1.5 mt-2\"><button onclick=\"sendQuickReply('Jelaskan cara penggunaan aplikasi ini secara singkat.')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">📚 Alur Penggunaan</button><button onclick=\"sendQuickReply('Cara menggunakan Analisis Lengkap')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">🔬 Lengkap vs Profesional</button><button onclick=\"sendQuickReply('Jelaskan hasil analisis terakhir secara sistematis.')\" class=\"px-2 py-1 bg-white border border-purple-300 text-purple-700 rounded text-[10px] font-semibold\">📊 Baca Hasil Terakhir</button><button onclick=\"sendQuickReply('Panduan Ekspor Excel dan PDF')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">💾 Ekspor</button><button onclick=\"sendQuickReply('Apa saja metode statistik yang dipakai?')\" class=\"px-2 py-1 bg-white border border-blue-300 text-blue-700 rounded text-[10px] font-semibold\">📐 Metode Statistik</button></div>";
+      text =
+        'Silakan pilih topik panduan sistematis di bawah ini atau ketik kata kunci seperti **alur**, **import excel**, **pilih uji**, **variabel**, **target**, **metode**, atau **ekspor**:';
+      actions = [
+        { label: 'Alur Kerja', action: 'quick_reply', payload: 'Jelaskan cara penggunaan aplikasi ini secara singkat.' },
+        { label: 'Import Excel', action: 'quick_reply', payload: 'Cara import file excel' },
+        { label: 'Lengkap vs Profesional', action: 'quick_reply', payload: 'Cara menggunakan Analisis Lengkap' },
+        { label: 'Baca Hasil Terakhir', action: 'explain_last', variant: 'primary' },
+        { label: 'Metode SPSS', action: 'quick_reply', payload: 'Apa saja metode statistik yang dipakai?' },
+      ];
     }
 
-    res.json({ text: responseText });
-  } catch (error: any) {
-    console.error("Chat error:", error);
-    res.status(500).json({ error: "Gagal memproses permintaan panduan." });
+    res.json({ text: text.replace(/\*\*/g, ''), actions });
+  } catch (error: unknown) {
+    console.error('Chat error:', error);
+    res.status(500).json({ error: 'Gagal memproses permintaan panduan.' });
   }
 });
 
-app.get('*', (req, res) => {
+app.get('*', (_req, res) => {
   res.sendFile(path.join(process.cwd(), 'dist/index.html'));
 });
 
