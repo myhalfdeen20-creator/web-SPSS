@@ -8,11 +8,14 @@ import type {
   DriverOfLikingItem,
   EffectSizeResult,
   FriedmanAttributeResult,
+  HedonikReportFormat,
   JointT2BSampleTable,
   LeveneResult,
   PairedTTestResult,
   PreferencePanelistRow,
   PreferenceRankingResult,
+  PricePerceptionSampleResult,
+  PricePerceptionSummary,
   QCAttributeResult,
   ShapiroWilkResult,
   SomersDFullStats,
@@ -30,6 +33,7 @@ import {
   getActiveTargetAttrs,
   getColLetter,
   getSampleData,
+  getSamplePriceCol,
 } from '../data/presets';
 import {
   chiSquarePValue,
@@ -1106,10 +1110,16 @@ export function validateTargetString(
   if (!parsed) {
     return { valid: false, message: 'Format tidak valid (contoh: B, C >= A)' };
   }
+  const uniqueTreatTokens = Array.from(new Set(parsed.treatments.map((t) => t.toLowerCase())));
+  const uniqueBaseTokens = Array.from(new Set(parsed.baselines.map((t) => t.toLowerCase())));
   const treatIndices = resolveTargetIndices(parsed.treatments, sampleNames, numSamples);
   const baseIndices = resolveTargetIndices(parsed.baselines, sampleNames, numSamples);
-  if (treatIndices.length !== parsed.treatments.length || baseIndices.length !== parsed.baselines.length) {
+  if (treatIndices.length !== uniqueTreatTokens.length || baseIndices.length !== uniqueBaseTokens.length) {
     return { valid: false, message: 'Salah satu kode/nama sampel tidak ditemukan pada sampel aktif' };
+  }
+  const baseSet = new Set(baseIndices);
+  if (treatIndices.some((idx) => baseSet.has(idx))) {
+    return { valid: false, message: 'Sampel uji tidak boleh sama dengan sampel pembanding (baseline)' };
   }
   return { valid: true, message: 'Target perbandingan valid', parsed };
 }
@@ -1160,6 +1170,83 @@ export function evaluateTargetFromResults(
   return { passCount, total: keys.length, details, baseIndices, treatIndices };
 }
 
+export const PRICE_PERCEPTION_CATEGORIES: [string, string, string, string, string] = [
+  'Sangat Mahal',
+  'Mahal',
+  'Cukup Murah',
+  'Murah',
+  'Sangat Murah',
+];
+
+function parsePriceScoreFromRow(raw: string | number | undefined): number {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const r = Math.round(raw);
+    return r >= 1 && r <= 5 ? r : 0;
+  }
+  const str = String(raw).trim();
+  if (!str) return 0;
+  const lead = str.match(/^([1-5])(?:\s*[.):-]|$)/);
+  if (lead) return Number(lead[1]);
+  const lower = str.toLowerCase();
+  if (lower.includes('sangat mahal')) return 1;
+  if (lower.includes('sangat murah')) return 5;
+  if (lower.includes('cukup murah') || lower.includes('sesuai')) return 3;
+  if (lower.includes('mahal')) return 2;
+  if (lower.includes('murah')) return 4;
+  return 0;
+}
+
+export function calculatePricePerception(
+  dataRows: DataRow[],
+  k: number,
+  sampleNames: string[],
+  priceRangeLabel = ''
+): PricePerceptionSummary {
+  const samples: PricePerceptionSampleResult[] = [];
+  let anyData = false;
+
+  for (let si = 0; si < k; si++) {
+    const colKey = getSamplePriceCol(si + 1);
+    const counts: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+    dataRows.forEach((row) => {
+      const score = parsePriceScoreFromRow(row[colKey]);
+      if (score >= 1 && score <= 5) {
+        counts[score - 1] += 1;
+      }
+    });
+    const total = counts.reduce((a, b) => a + b, 0);
+    if (total > 0) anyData = true;
+    const pcts: [number, number, number, number, number] = [
+      total > 0 ? (counts[0] / total) * 100 : 0,
+      total > 0 ? (counts[1] / total) * 100 : 0,
+      total > 0 ? (counts[2] / total) * 100 : 0,
+      total > 0 ? (counts[3] / total) * 100 : 0,
+      total > 0 ? (counts[4] / total) * 100 : 0,
+    ];
+    const favorableCount = counts[2] + counts[3] + counts[4];
+    const expensiveCount = counts[0] + counts[1];
+    samples.push({
+      sampleIdx: si,
+      sampleName: sampleNames[si] || `Sampel ${getColLetter(si)}`,
+      counts,
+      pcts,
+      total,
+      favorableCount,
+      favorablePct: total > 0 ? (favorableCount / total) * 100 : 0,
+      expensiveCount,
+      expensivePct: total > 0 ? (expensiveCount / total) * 100 : 0,
+    });
+  }
+
+  return {
+    hasData: anyData,
+    priceRangeLabel: priceRangeLabel.trim(),
+    categories: PRICE_PERCEPTION_CATEGORIES,
+    samples,
+  };
+}
+
 // ==================== UNIFIED ANALYSIS ENGINE (SINGLE SOURCE OF TRUTH) ====================
 
 export interface RunAnalysisParams {
@@ -1172,6 +1259,9 @@ export interface RunAnalysisParams {
   targetConfig: TargetConfig;
   isGold: boolean;
   statisticalMethod?: StatisticalMethod;
+  hedonikReportFormat?: HedonikReportFormat;
+  t2bAcceptanceThreshold?: number;
+  priceRangeLabel?: string;
   panelDate?: string;
 }
 
@@ -1188,10 +1278,28 @@ export function runFullAnalysis(params: RunAnalysisParams): AnalysisResults {
   } = params;
   const statisticalMethod: StatisticalMethod =
     params.statisticalMethod ?? (isGold ? 'auto_fallback' : 'anova_duncan');
+  const t2bAcceptanceThreshold =
+    typeof params.t2bAcceptanceThreshold === 'number' && params.t2bAcceptanceThreshold > 0
+      ? params.t2bAcceptanceThreshold
+      : 75;
 
   const k = numSamples;
   const n = dataRows.length;
   const activeSampleNames = params.sampleNames.slice(0, k);
+  const pricePerception = calculatePricePerception(
+    dataRows,
+    k,
+    activeSampleNames,
+    params.priceRangeLabel || ''
+  );
+  const hasStructuredComments = dataRows.some((row) =>
+    Object.keys(row).some((key) => key.startsWith('__CMT_') && String(row[key] ?? '').trim() !== '')
+  );
+  const resolvedHedonikFormat: HedonikReportFormat =
+    testMode !== 'hedonik' || k === 1
+      ? 'standard'
+      : params.hedonikReportFormat ??
+        (pricePerception.hasData || hasStructuredComments ? 'panel_komersial' : 'standard');
   const scale = SCALES[testMode];
   const pk = [...activeVariables];
   const sl = pk.map((v) => variableDefs[v]?.label || v);
@@ -1287,6 +1395,8 @@ export function runFullAnalysis(params: RunAnalysisParams): AnalysisResults {
       isGold: false,
       analysisMode: testMode,
       statisticalMethod,
+      hedonikReportFormat: 'standard',
+      t2bAcceptanceThreshold,
       numSamples: 1,
       nPanelists: n,
       sampleNames: activeSampleNames,
@@ -1316,6 +1426,7 @@ export function runFullAnalysis(params: RunAnalysisParams): AnalysisResults {
       cronbachResults: [],
       spearmanResults: [],
       preference: { ranking: [], panelistRows: [], totalValidPanelists: 0, isTie: false, hasData: false },
+      pricePerception,
       targetEnabled,
       targetEvaluation: { passCount: 0, total: 0, details: [], baseIndices: [], treatIndices: [] },
       targetRawInput: targetEnabled ? String(targetVal) : '',
@@ -1553,7 +1664,7 @@ export function runFullAnalysis(params: RunAnalysisParams): AnalysisResults {
           if (x.length >= 3) {
             const st = somersDFullStats(x, y);
             overallCells[sensory][target] = st;
-            if (target === 'overall' && sensory !== 'overall' && st.symmetric.p <= 0.05) {
+            if (target === 'overall' && sensory !== 'overall' && st.symmetric.p < 0.05) {
               driversOfLiking.push({
                 attrKey: sensory,
                 attrLabel: variableDefs[sensory]?.label || sensory,
@@ -1699,6 +1810,8 @@ export function runFullAnalysis(params: RunAnalysisParams): AnalysisResults {
     isGold,
     analysisMode: testMode,
     statisticalMethod,
+    hedonikReportFormat: resolvedHedonikFormat,
+    t2bAcceptanceThreshold,
     numSamples: k,
     nPanelists: n,
     sampleNames: activeSampleNames,
@@ -1724,6 +1837,7 @@ export function runFullAnalysis(params: RunAnalysisParams): AnalysisResults {
     cronbachResults,
     spearmanResults,
     preference,
+    pricePerception,
     targetEnabled,
     targetEvaluation,
     targetRawInput: targetEnabled ? targetConfig.rawInput : '',

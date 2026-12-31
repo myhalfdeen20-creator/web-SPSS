@@ -7,7 +7,8 @@ function escapeHtml(str: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 /**
@@ -175,13 +176,13 @@ export function exportReportPDF(
                 ${results.sampleNames
                   .map((_, si) => {
                     const m = results.spiderData[lbl]?.[si] ?? 0;
-                    const grp = !results.useFriedmanFallback && anova ? `<sup>${anova.duncanGroups[si]}</sup>` : '';
+                    const grp = !results.useFriedmanFallback && anova ? `<sup>${escapeHtml(anova.duncanGroups[si] ?? '')}</sup>` : '';
                     return `<td class="num">${m.toFixed(2)}${grp}</td>`;
                   })
                   .join('')}
-                <td class="center">${info.method}</td>
-                <td class="num">${info.statLabel}=${info.statVal}</td>
-                <td class="num">${formatPValue(info.pValue)}</td>
+                <td class="center">${escapeHtml(info.method)}</td>
+                <td class="num">${escapeHtml(info.statLabel)}=${escapeHtml(info.statVal)}</td>
+                <td class="num">${escapeHtml(formatPValue(info.pValue))}</td>
                 <td class="center ${info.isSig ? 'pass' : ''}">${info.isSig ? 'Signifikan' : 'Tdk Sig.'}</td>
               </tr>
             `;
@@ -277,6 +278,7 @@ export function exportReportPDF(
     }
   }
 
+  const safeChartUrl = chartUrl && chartUrl.startsWith('data:image/png;base64,') ? chartUrl : '';
   const htmlDoc = `<!DOCTYPE html>
   <html lang="id">
   <head>
@@ -288,7 +290,7 @@ export function exportReportPDF(
     <h1>${escapeHtml(title)}</h1>
     <div class="meta">Waktu: ${escapeHtml(results.timestamp)} &bull; Panelis: ${results.nPanelists} &bull; Mode: ${results.analysisMode === 'hedonik' ? 'Uji Hedonik (1-5)' : 'Uji Deskriptif (1-5)'}</div>
     <div class="headline">${escapeHtml(conc.headline)}</div>
-    ${chartUrl ? `<div class="chart-box"><img src="${chartUrl}" alt="Profil Sensorik" /></div>` : ''}
+    ${safeChartUrl ? `<div class="chart-box"><img src="${safeChartUrl}" alt="Profil Sensorik" /></div>` : ''}
     ${tablesHtml}
     <div class="avoid-break">
       <h2>Kesimpulan & Rekomendasi</h2>

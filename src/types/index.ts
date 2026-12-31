@@ -1,5 +1,6 @@
 export type TestMode = 'hedonik' | 'deskriptif';
 export type StatisticalMethod = 'anova_duncan' | 'auto_fallback';
+export type HedonikReportFormat = 'standard' | 'panel_komersial';
 
 export interface ScaleConfig {
   points: number;
@@ -41,6 +42,8 @@ export interface ProjectSnapshot {
   activeVariables: string[];
   testMode: TestMode;
   statisticalMethod?: StatisticalMethod;
+  hedonikReportFormat?: HedonikReportFormat;
+  priceRangeLabel?: string;
   targetConfig: TargetConfig;
 }
 
@@ -268,6 +271,29 @@ export interface QCAttributeResult {
   t2bPct: number;
 }
 
+export interface PricePerceptionSampleResult {
+  sampleIdx: number;
+  sampleName: string;
+  /** Counts for [1: Sangat Mahal, 2: Mahal, 3: Cukup Murah, 4: Murah, 5: Sangat Murah] */
+  counts: [number, number, number, number, number];
+  /** Percentages (0-100) for [1: Sangat Mahal, 2: Mahal, 3: Cukup Murah, 4: Murah, 5: Sangat Murah] */
+  pcts: [number, number, number, number, number];
+  total: number;
+  /** Cukup Murah + Murah + Sangat Murah (scores 3, 4, 5) */
+  favorableCount: number;
+  favorablePct: number;
+  /** Sangat Mahal + Mahal (scores 1, 2) */
+  expensiveCount: number;
+  expensivePct: number;
+}
+
+export interface PricePerceptionSummary {
+  hasData: boolean;
+  priceRangeLabel: string;
+  categories: [string, string, string, string, string];
+  samples: PricePerceptionSampleResult[];
+}
+
 export interface AnalysisResults {
   timestamp: string;
   panelDate?: string;
@@ -275,6 +301,8 @@ export interface AnalysisResults {
   isGold: boolean;
   analysisMode: TestMode;
   statisticalMethod: StatisticalMethod;
+  hedonikReportFormat: HedonikReportFormat;
+  t2bAcceptanceThreshold: number;
   numSamples: number;
   nPanelists: number;
   sampleNames: string[];
@@ -306,6 +334,7 @@ export interface AnalysisResults {
   cronbachResults: CronbachResult[];
   spearmanResults: SpearmanResult[];
   preference: PreferenceRankingResult;
+  pricePerception: PricePerceptionSummary;
   targetEnabled: boolean;
   targetEvaluation: TargetEvaluationResult;
   targetRawInput: string;

@@ -1,15 +1,20 @@
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
-import type { DataRow, TestMode, VariableDefs } from '../types';
+import type { DataRow, HedonikReportFormat, TestMode, VariableDefs } from '../types';
 import {
   DEFAULT_VARIABLE_DEFS,
   SCALES,
   getDefaultTargetForSampleCount,
   getSampleCommentCol,
+  getSamplePriceCol,
+  getStructuredCommentCol,
   parseCellValue,
 } from '../data/presets';
 
 export type ImportLayout = 'auto' | 'horizontal' | 'vertical';
+
+export const MAX_SPREADSHEET_BYTES = 15 * 1024 * 1024; // 15 MB safety bound
+export const MAX_SPREADSHEET_ROWS = 5_000;
 
 export interface ParsedSheet {
   name: string;
@@ -25,6 +30,12 @@ export interface ImportedDataset {
   variableDefs: VariableDefs;
   dataRows: DataRow[];
   detectedMode: TestMode;
+  recommendedHedonikFormat?: HedonikReportFormat;
+  priceRangeLabel?: string;
+  hasPriceData?: boolean;
+  structuredCommentCount?: number;
+  pairedCommentAttributes?: string[];
+  reconstructedRankingCols?: number;
   panelDate?: string;
   isMsForms?: boolean;
   extractedPrefCodes?: string[];
@@ -190,7 +201,7 @@ function buildParsedSheetFromRawRows(name: string, rawRows: (string | number)[][
     headers.push(h || `Kolom_${c + 1}`);
   }
 
-  const dataRows = rawRows.slice(headerIdx + 1).map((r) => {
+  const dataRows = rawRows.slice(headerIdx + 1, headerIdx + 1 + MAX_SPREADSHEET_ROWS).map((r) => {
     const padded: (string | number)[] = [];
     for (let c = 0; c < width; c++) {
       padded.push(r[c] ?? '');
@@ -202,7 +213,17 @@ function buildParsedSheetFromRawRows(name: string, rawRows: (string | number)[][
 }
 
 function readSheetsWithSheetJS(buffer: ArrayBuffer): ParsedSheet[] {
-  const wb = XLSX.read(new Uint8Array(buffer), { type: 'array', cellDates: false });
+  const wb = XLSX.read(new Uint8Array(buffer), {
+    type: 'array',
+    cellDates: false,
+    cellFormula: false,
+    cellHTML: false,
+    cellStyles: false,
+    bookDeps: false,
+    bookProps: false,
+    bookVBA: false,
+    sheetRows: MAX_SPREADSHEET_ROWS + 2,
+  });
   const sheets: ParsedSheet[] = [];
 
   wb.SheetNames.forEach((sheetName) => {
@@ -213,7 +234,7 @@ function readSheetsWithSheetJS(buffer: ArrayBuffer): ParsedSheet[] {
     let maxCol = 0;
 
     matrix.forEach((r) => {
-      if (!Array.isArray(r)) return;
+      if (!Array.isArray(r) || rawRows.length >= MAX_SPREADSHEET_ROWS + 2) return;
       maxCol = Math.max(maxCol, r.length);
       const vals: (string | number)[] = r.map((cell) => {
         if (cell === null || cell === undefined) return '';
@@ -238,6 +259,9 @@ function readSheetsWithSheetJS(buffer: ArrayBuffer): ParsedSheet[] {
  * Parses a binary Excel buffer (`.xlsx`, legacy `.xls` 97-2003, `.xlsb`, `.ods`) into ParsedSheet[].
  */
 export async function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): Promise<ParsedSheet[]> {
+  if (buffer.byteLength > MAX_SPREADSHEET_BYTES) {
+    throw new Error('Ukuran file spreadsheet melebihi batas maksimal 15 MB.');
+  }
   const lower = fileName.toLowerCase();
   const useSheetJSFirst =
     lower.endsWith('.xls') || lower.endsWith('.xlsb') || lower.endsWith('.ods');
@@ -255,6 +279,7 @@ export async function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: stri
       const rawRows: (string | number)[][] = [];
       let maxCol = 0;
       ws.eachRow({ includeEmpty: false }, (row) => {
+        if (rawRows.length >= MAX_SPREADSHEET_ROWS + 2) return;
         const vals: (string | number)[] = [];
         const colCount = row.cellCount;
         maxCol = Math.max(maxCol, colCount);
@@ -283,10 +308,16 @@ export async function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: stri
  * Reads an `.xlsx`, legacy `.xls` (Excel 97-2003), `.ods`, or `.csv`/`.tsv` file in the browser.
  */
 export async function readSpreadsheetFile(file: File): Promise<ParsedSheet[]> {
+  if (file.size > MAX_SPREADSHEET_BYTES) {
+    throw new Error('Ukuran file melebihi batas maksimal 15 MB.');
+  }
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
     const text = await file.text();
     const sheet = parseCsvText(text);
+    if (sheet.rows.length > MAX_SPREADSHEET_ROWS) {
+      sheet.rows = sheet.rows.slice(0, MAX_SPREADSHEET_ROWS);
+    }
     return sheet.headers.length > 0 ? [sheet] : [];
   }
 
@@ -294,23 +325,101 @@ export async function readSpreadsheetFile(file: File): Promise<ParsedSheet[]> {
   return parseSpreadsheetBuffer(buffer, file.name);
 }
 
+/**
+ * Extracts a canonical sensory attribute key from an ALL-CAPS emphasis token in mixed-case headers
+ * (e.g. "Seberapa suka ... PENAMPILAN KODE 211 secara keseluruhan?" -> 'penampilan',
+ * whereas "Seberapa suka ... KESELURUHAN KODE 211?" -> 'overall').
+ */
+function detectCapitalizedCanonicalKey(rawText: string): string | null {
+  const cleaned = rawText
+    .replace(/\u00A0/g, ' ')
+    .replace(/\b(?:menu\s+)?kode\s*[:#-]?\s*[A-Za-z0-9]{2,12}\b/gi, ' ')
+    .trim();
+  // Only use ALL-CAPS emphasis disambiguation when header actually contains lowercase letters
+  if (!/[a-z]/.test(cleaned)) return null;
+
+  if (/\b(RECOMMENDED|REKOMENDASI)\b/.test(cleaned)) return 'recommended';
+  if (/\b(PURCHASE\s+INTENT|MINAT\s+BELI)\b/.test(cleaned)) return 'purchase_intent';
+  if (/\bAFTER\s*TASTE\b/.test(cleaned)) return 'aftertaste';
+  if (/\b(PENAMPILAN|APPEARANCE|TAMPILAN)\b/.test(cleaned)) return 'penampilan';
+  if (/\b(WARNA|COLOR|COLOUR)\b/.test(cleaned)) return 'warna';
+  if (/\b(AROMA|ODOR|BAU)\b/.test(cleaned)) return 'aroma';
+  if (/\b(TEKSTUR|TEXTURE|MOUTHFEEL)\b/.test(cleaned)) return 'tekstur';
+  if (/\b(RASA|TASTE|FLAVOU?R)\b/.test(cleaned)) return 'rasa';
+  if (/\b(KESELURUHAN|OVERALL(?:\s+LIKING)?)\b/.test(cleaned)) return 'overall';
+  return null;
+}
+
 function slugifyVarKey(name: string): string {
-  const clean = name
+  const raw = name
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s*\([^)]{20,}\)\s*$/g, '')
+    .replace(/\b(?:menu\s+)?kode\s*[:#-]?\s*[A-Za-z0-9]{2,12}\b/gi, '')
+    .replace(/[?!.:]+$/g, '')
+    .trim();
+
+  // 1. Strip modifier phrase "secara keseluruhan" BEFORE matching attribute names
+  //    so "Penampilan secara keseluruhan" -> "penampilan", NOT "overall"!
+  const withoutModifier = raw
+    .replace(/\bsecara\s+keseluruhan\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const cleanNoMod = withoutModifier
+    .toLowerCase()
+    .replace(/^(hedonik|intensitas|skor|nilai|uji|tingkat\s+kesukaan|kesukaan)\s+/i, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  // 2. Commercial hedonic targets
+  if (cleanNoMod.includes('recommend') || cleanNoMod.includes('rekomendasi')) return 'recommended';
+  if (
+    cleanNoMod.includes('purchase') ||
+    cleanNoMod.includes('beli') ||
+    cleanNoMod.includes('minat_beli') ||
+    cleanNoMod === 'minat'
+  ) {
+    return 'purchase_intent';
+  }
+
+  // 3. Exact core sensory attributes (checked BEFORE 'overall'/'keseluruhan')
+  if (cleanNoMod === 'aftertaste' || cleanNoMod === 'after_taste') return 'aftertaste';
+  if (cleanNoMod === 'penampilan' || cleanNoMod === 'appearance' || cleanNoMod === 'tampilan') return 'penampilan';
+  if (cleanNoMod === 'warna' || cleanNoMod === 'color' || cleanNoMod === 'colour') return 'warna';
+  if (cleanNoMod === 'aroma' || cleanNoMod === 'bau' || cleanNoMod === 'odor') return 'aroma';
+  if (cleanNoMod === 'tekstur' || cleanNoMod === 'texture' || cleanNoMod === 'mouthfeel') return 'tekstur';
+  if (cleanNoMod === 'rasa' || cleanNoMod === 'taste' || cleanNoMod === 'flavor' || cleanNoMod === 'flavour') return 'rasa';
+
+  // 4. ALL-CAPS emphasis token in mixed-case headers (e.g. "Tingkat suka PENAMPILAN secara keseluruhan")
+  const capsKey = detectCapitalizedCanonicalKey(raw);
+  if (capsKey) return capsKey;
+
+  // 5. Standalone overall / keseluruhan (only when no specific sensory attribute matched)
+  const cleanFull = raw
     .toLowerCase()
     .replace(/^(hedonik|intensitas|skor|nilai|uji)\s+/i, '')
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
 
-  if (clean.includes('overall') || clean.includes('keseluruhan')) return 'overall';
-  if (clean.includes('recommend') || clean.includes('rekomendasi')) return 'recommended';
-  if (clean.includes('purchase') || clean.includes('beli') || clean.includes('minat')) return 'purchase_intent';
-  if (clean.includes('after') && clean.includes('taste')) return 'aftertaste';
-  if (clean === 'penampilan' || clean === 'appearance') return 'penampilan';
-  if (clean === 'warna' || clean === 'color' || clean === 'colour') return 'warna';
-  if (clean === 'aroma' || clean === 'bau' || clean === 'odor') return 'aroma';
-  if (clean === 'tekstur' || clean === 'texture' || clean === 'mouthfeel') return 'tekstur';
-  if (clean === 'rasa' || clean === 'taste' || clean === 'flavor' || clean === 'flavour') return 'rasa';
-  return clean || 'atribut';
+  if (
+    cleanFull === 'keseluruhan' ||
+    cleanFull === 'overall' ||
+    cleanNoMod === 'keseluruhan' ||
+    cleanNoMod === 'overall' ||
+    cleanFull.includes('overall')
+  ) {
+    return 'overall';
+  }
+  if (
+    cleanFull.includes('keseluruhan') &&
+    !/(?:^|_)(penampilan|appearance|tampilan|warna|color|aroma|bau|tekstur|texture|rasa|taste|flavor|after_?taste)(?:_|$)/.test(
+      cleanNoMod
+    )
+  ) {
+    return 'overall';
+  }
+
+  return cleanNoMod || cleanFull || 'atribut';
 }
 
 function formatVarLabel(rawBase: string, key: string, mode: TestMode): string {
@@ -329,12 +438,24 @@ type ColumnRole =
   | 'usia'
   | 'dept'
   | 'pref'
+  | 'rank_slot'
   | 'alasan'
   | 'sample'
   | 'index'
   | 'date'
   | 'ignore'
   | null;
+
+function parseRankSlotNumber(h: string): number | null {
+  const norm = h
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const m = norm.match(/^(?:rank|ranking|rangking|urutan|peringkat)\s*([1-5])$/);
+  return m ? Number(m[1]) : null;
+}
 
 function isDemographicHeader(h: string): ColumnRole {
   const cleaned = h.replace(/\u00A0/g, ' ').trim();
@@ -357,21 +478,25 @@ function isDemographicHeader(h: string): ColumnRole {
     return 'ignore';
   }
 
-  // Broken helper columns like "Rank 1", "Rank 2", "Rank 3", "Ranking 1"
-  if (/^(rank|ranking|rangking|urutan)\s*[1-5]$/.test(norm)) {
-    return 'ignore';
+  // Ranking slot columns like "Peringkat 1..5", "Rank 1..5", "Ranking 1..5", "Urutan 1..5"
+  // Never let these be hijacked as a Vertical sample column!
+  if (parseRankSlotNumber(cleaned) !== null) {
+    return 'rank_slot';
   }
 
   if (norm.includes('tanggal') || norm === 'tgl' || norm === 'date' || norm === 'panel date') {
     return 'date';
   }
 
-  // Check ALASAN / KOMENTAR BEFORE PREFERENSI because MS Forms reason prompts often mention "Ranking 1"!
+  // Check ALASAN / KOMENTAR / ULASAN BEFORE PREFERENSI because MS Forms reason prompts often mention "Ranking 1"!
   if (
     norm.includes('alasan') ||
     norm.includes('komentar') ||
+    norm.includes('ulasan') ||
     norm.includes('catatan') ||
     norm === 'comment' ||
+    norm === 'comments' ||
+    norm === 'review' ||
     norm === 'notes' ||
     norm.includes('feedback')
   ) {
@@ -421,8 +546,165 @@ function isColumnEmpty(rows: (string | number)[][], colIdx: number): boolean {
 }
 
 /**
+ * Extracts an embedded sample code such as "KODE 211", "MENU KODE 515", or "SAMPEL 983" from an MS Forms question header.
+ */
+export function extractEmbeddedSampleCode(rawHeader: string): {
+  code: string;
+  displayName: string;
+  strippedHeader: string;
+} | null {
+  const cleaned = rawHeader.replace(/\u00A0/g, ' ').trim();
+  const match = cleaned.match(/\b(?:menu\s+)?kode\s*[:#-]?\s*([A-Za-z0-9]{2,12})\b/i);
+  if (match) {
+    const code = match[1].trim();
+    const strippedHeader = cleaned
+      .replace(/\b(?:menu\s+)?kode\s*[:#-]?\s*[A-Za-z0-9]{2,12}\b/gi, 'KODE')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { code, displayName: `Kode ${code}`, strippedHeader };
+  }
+  return null;
+}
+
+/**
+ * Checks whether a header represents a Price Perception question (e.g. "Menurut Anda harga jual sebesar Rp15.000 - Rp18.000 sesuai untuk MENU KODE 211?").
+ */
+export function parsePricePerceptionHeader(rawHeader: string): {
+  isPrice: boolean;
+  priceRangeLabel: string;
+  embeddedCode?: string;
+} {
+  const cleaned = rawHeader.replace(/\u00A0/g, ' ').trim();
+  const lower = cleaned.toLowerCase();
+  const isCommentPrompt = /tuliskan|komentar|alasan|perlu diperbaiki|paling.*sukai|kurang.*sukai/.test(lower);
+  if (isCommentPrompt) return { isPrice: false, priceRangeLabel: '' };
+
+  const isPrice =
+    /\bharga\s*jual\b/.test(lower) ||
+    /\bpersepsi\s*harga\b/.test(lower) ||
+    (/\bharga\b/.test(lower) && /(sesuai|murah|mahal|rp\s*\d)/.test(lower));
+
+  if (!isPrice) return { isPrice: false, priceRangeLabel: '' };
+
+  const rangeMatch = cleaned.match(/Rp\.?\s*[\d.,]+(?:\s*[-–—]\s*(?:Rp\.?\s*)?[\d.,]+)?/i);
+  const priceRangeLabel = rangeMatch ? rangeMatch[0].replace(/\s+/g, ' ').trim() : '';
+  const embedded = extractEmbeddedSampleCode(cleaned);
+  return { isPrice: true, priceRangeLabel, embeddedCode: embedded?.code };
+}
+
+/**
+ * Parses price perception cell values such as "1. Sangat Mahal", "4. Murah", "3. Cukup Murah", or numeric 1..5.
+ */
+export function parsePricePerceptionScore(raw: string | number | undefined): number | '' {
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const r = Math.round(raw);
+    return r >= 1 && r <= 5 ? r : '';
+  }
+  const str = String(raw).trim();
+  if (!str) return '';
+  const lead = str.match(/^([1-5])(?:\s*[.):-]|$)/);
+  if (lead) return Number(lead[1]);
+  const lower = str.toLowerCase();
+  if (lower.includes('sangat mahal')) return 1;
+  if (lower.includes('sangat murah')) return 5;
+  if (lower.includes('cukup murah') || lower.includes('sesuai') || lower.includes('cukup')) return 3;
+  if (lower.includes('mahal')) return 2;
+  if (lower.includes('murah')) return 4;
+  return '';
+}
+
+/**
+ * Detects per-sample structured qualitative comment prompts from MS Forms & edited Panel Komersial Excel sheets
+ * (e.g. "Tolong tuliskan hal-hal ... PENAMPILAN KODE 211", "Ulasan Penampilan", "Ulasan Penampilan2",
+ * "Komentar Rasa (312)", "Penampilan - Ulasan", "Apa yang PALING Anda sukai dari KODE 211?",
+ * "Apa alasan Anda memberikan nilai 1-3 pada KODE 211?", "Apa yang perlu diperbaiki ... KODE 211?").
+ */
+export function classifyStructuredCommentHeader(rawHeader: string): {
+  field: string;
+  embeddedCode?: string;
+  sampleTag?: string;
+} | null {
+  const cleaned = rawHeader.replace(/\u00A0/g, ' ').trim();
+  const lower = cleaned.toLowerCase();
+  const embedded = extractEmbeddedSampleCode(cleaned);
+
+  // Extract optional sampleTag (e.g. "Ulasan Penampilan2" -> sampleTag="2", "Komentar Rasa (312)" -> sampleTag="312")
+  let sampleTag: string | undefined;
+  let workingClean = cleaned;
+  if (!embedded) {
+    const parsedTag = parseHorizontalAttributeHeader(cleaned);
+    if (parsedTag.base !== cleaned) {
+      workingClean = parsedTag.base;
+      sampleTag = parsedTag.sampleTag;
+    }
+  }
+  const workingLower = workingClean.toLowerCase();
+
+  const resolveAttrField = (textRaw: string, textLower: string): string | null => {
+    // Prioritize ALL-CAPS sensory token if mixed case
+    const caps = detectCapitalizedCanonicalKey(textRaw);
+    if (caps && ['penampilan', 'warna', 'aroma', 'tekstur', 'rasa', 'aftertaste'].includes(caps)) {
+      return caps;
+    }
+    if (/after\s*taste/.test(textLower)) return 'aftertaste';
+    if (/penampilan|appearance|tampilan/.test(textLower)) return 'penampilan';
+    if (/warna|color|colour/.test(textLower)) return 'warna';
+    if (/aroma|bau|odor/.test(textLower)) return 'aroma';
+    if (/tekstur|texture|mouthfeel/.test(textLower)) return 'tekstur';
+    if (/rasa|taste|flavour|flavor/.test(textLower)) return 'rasa';
+    return null;
+  };
+
+  // 1. MS Forms open-ended attribute comment prompts
+  if (
+    /(tuliskan|sebutkan|jelaskan|berikan).*(suka.*tidak\s+suka|tidak\s+suka|hal-hal|komentar|ulasan|tanggapan)/.test(lower)
+  ) {
+    const attrField = resolveAttrField(workingClean, workingLower);
+    if (attrField) return { field: attrField, embeddedCode: embedded?.code, sampleTag };
+    if (embedded) return { field: 'umum', embeddedCode: embedded.code };
+  }
+
+  // 2. Edited/short per-attribute review headers:
+  //    Prefix form: "Ulasan Penampilan", "Komentar Aroma2", "Catatan Tekstur (312)", "Alasan Rasa"
+  //    Suffix form: "Penampilan - Ulasan", "Aroma Komentar2", "Tekstur (Ulasan)"
+  const prefixCommentRe =
+    /^(?:komentar|ulasan|review|catatan|alasan|keterangan|tanggapan|feedback|comment|comments|notes)\s*(?:[-–:|/]\s*|\s+(?:untuk|tentang|terhadap|dari|atribut)\s+|\s+)?(?:penampilan|appearance|tampilan|warna|color|colour|aroma|bau|odor|tekstur|texture|mouthfeel|rasa|taste|flavour|flavor|after\s*taste)\b/i;
+  const suffixCommentRe =
+    /^(?:penampilan|appearance|tampilan|warna|color|colour|aroma|bau|odor|tekstur|texture|mouthfeel|rasa|taste|flavour|flavor|after\s*taste)(?:\s+secara\s+keseluruhan)?\s*(?:[-–:|/]\s*|\s*\(\s*|\s+)(?:komentar|ulasan|review|catatan|alasan|keterangan|tanggapan|feedback|comment|comments|notes)\b/i;
+
+  if (prefixCommentRe.test(workingLower) || suffixCommentRe.test(workingLower)) {
+    const attrField = resolveAttrField(workingClean, workingLower);
+    if (attrField) return { field: attrField, embeddedCode: embedded?.code, sampleTag };
+  }
+
+  // 3. Per-sample general qualitative prompts (must NOT match global preference/ranking questions)
+  if (
+    /apa\s+yang\s+paling\s+(?:anda\s+)?sukai/.test(lower) ||
+    (embedded && /paling\s+(?:anda\s+)?sukai/.test(lower) && !/urutkan|ranking|peringkat/.test(lower))
+  ) {
+    return { field: 'paling_disukai', embeddedCode: embedded?.code, sampleTag };
+  }
+  if (/apa\s+yang\s+kurang\s+(?:anda\s+)?sukai|kurang\s+(?:anda\s+)?sukai\s+atau\s+ingin\s+diperbaiki/.test(lower)) {
+    return { field: 'kurang_disukai', embeddedCode: embedded?.code, sampleTag };
+  }
+  if (/pendapat\s+(?:anda\s+)?secara\s+umum|kesan\s+pertama/.test(lower)) {
+    return { field: 'pendapat_umum', embeddedCode: embedded?.code, sampleTag };
+  }
+  if (/alasan.*(?:nilai|skor)\s*1\s*[-–]\s*3/.test(lower)) {
+    return { field: 'alasan_rendah', embeddedCode: embedded?.code, sampleTag };
+  }
+  if (/perlu\s+diperbaiki|ditingkatkan.*(?:ekspektasi|penilaian)|memperoleh\s+penilaian.*lebih\s+tinggi/.test(lower)) {
+    return { field: 'perbaikan', embeddedCode: embedded?.code, sampleTag };
+  }
+
+  return null;
+}
+
+/**
  * Extracts clean question text, readable attribute label, canonical key, and 1-5 scale labels
- * from Microsoft Forms multi-line headers (e.g. "Seberapa padat...?\nSkala:1 = Sangat tidak padat...5 = Sangat padat3").
+ * from Microsoft Forms multi-line headers (e.g. "Seberapa padat...?\nSkala:1 = Sangat tidak padat...5 = Sangat padat3")
+ * and Hedonik code-embedded questions ("Seberapa suka atau tidak suka Anda terhadap PENAMPILAN KODE 211 secara keseluruhan?").
  */
 export function parseMsFormsAttributeHeader(
   rawHeader: string,
@@ -432,12 +714,19 @@ export function parseMsFormsAttributeHeader(
   key: string;
   label: string;
   scaleLabels?: string[];
+  embeddedCode?: string;
 } {
   const cleaned = rawHeader.replace(/\u00A0/g, ' ').trim();
-  const skalaSplit = cleaned.split(/(?:\r?\n|\s*)skala\s*:/i);
-  const rawQuestion = (skalaSplit[0] || cleaned).trim();
+  const embedded = extractEmbeddedSampleCode(cleaned);
+  const working = embedded ? embedded.strippedHeader : cleaned;
+  const skalaSplit = working.split(/(?:\r?\n|\s*)skala\s*:/i);
+  const rawQuestion = (skalaSplit[0] || working).trim();
   // Strip trailing MS Forms duplicate artifact digits (e.g. "...rasakan?2" or "...padat3")
-  const questionBase = rawQuestion.replace(/\s*\d+$/, '').trim();
+  // and trailing parenthetical helper notes (e.g. "(Penampilan juga dapat dilihat langsung...)")
+  const questionBase = rawQuestion
+    .replace(/\s*\([^)]{20,}\)\s*$/, '')
+    .replace(/\s*\d+$/, '')
+    .trim();
 
   // Extract 1..5 scale anchor labels if present
   let scaleLabels: string[] | undefined;
@@ -459,11 +748,48 @@ export function parseMsFormsAttributeHeader(
 
   const qLower = questionBase.toLowerCase();
   const hasIsian = qLower.includes('isian');
+  const capsKey = detectCapitalizedCanonicalKey(questionBase);
 
   let key = '';
   let label = '';
 
-  if (/keseluruhan|overall/.test(qLower)) {
+  // 1. Hedonic Commercial Targets (Recommended & Purchase Intent)
+  if (/direkomendasikan|rekomendasi|recommend/.test(qLower)) {
+    key = 'recommended';
+    label = 'Recommended';
+  } else if (/membelinya|minat\s*beli|purchase\s*intent|berkeinginan.*membeli|keinginan.*membeli/.test(qLower)) {
+    key = 'purchase_intent';
+    label = 'Purchase Intent';
+  } else if (capsKey && DEFAULT_VARIABLE_DEFS[capsKey]) {
+    // 2. Prioritize ALL-CAPS emphasis tokens (PENAMPILAN / AROMA / TEKSTUR / RASA / AFTERTASTE vs KESELURUHAN)
+    //    so "Seberapa suka ... PENAMPILAN ... secara keseluruhan?" ALWAYS resolves to Penampilan,
+    //    while "Seberapa suka ... KESELURUHAN ...?" ALWAYS resolves to Overall Liking!
+    key = capsKey;
+    label =
+      capsKey === 'overall'
+        ? mode === 'hedonik'
+          ? 'Overall Liking'
+          : 'Overall Intensity'
+        : DEFAULT_VARIABLE_DEFS[capsKey].label;
+  } else if (
+    /seberapa\s+suka.*(?:terhadap|pada)\s+(penampilan|warna|aroma|tekstur|rasa|after\s*taste)\b/.test(qLower) ||
+    /^(?:kesukaan|hedonik|tingkat\s+kesukaan)?\s*(penampilan|warna|aroma|tekstur|rasa|after\s*taste)(?:\s+kode)?(?:\s+secara\s+keseluruhan)?\??$/i.test(
+      qLower
+    )
+  ) {
+    // Specific hedonic attribute even when followed by "secara keseluruhan?"
+    const attrMatch = qLower.match(/(penampilan|warna|aroma|tekstur|rasa|after\s*taste)\b/);
+    const token = (attrMatch?.[1] || '').replace(/\s+/g, '');
+    if (token === 'penampilan') { key = 'penampilan'; label = 'Penampilan'; }
+    else if (token === 'warna') { key = 'warna'; label = 'Warna'; }
+    else if (token === 'aroma') { key = 'aroma'; label = 'Aroma'; }
+    else if (token === 'tekstur') { key = 'tekstur'; label = 'Tekstur'; }
+    else if (token === 'aftertaste') { key = 'aftertaste'; label = 'Aftertaste'; }
+    else { key = 'rasa'; label = 'Rasa'; }
+  } else if (/seberapa\s+suka.*(?:terhadap|pada)\s+(?:keseluruhan|overall)\b/.test(qLower)) {
+    key = 'overall';
+    label = 'Overall Liking';
+  } else if (/keseluruhan|overall/.test(qLower)) {
     key = 'overall';
     label = qLower.includes('tekstur')
       ? 'Overall Tekstur'
@@ -531,7 +857,7 @@ export function parseMsFormsAttributeHeader(
     key = slugifyVarKey(label);
   }
 
-  return { questionBase, key, label, scaleLabels };
+  return { questionBase, key, label, scaleLabels, embeddedCode: embedded?.code };
 }
 
 function isMsFormsAttributeHeader(h: string): boolean {
@@ -573,13 +899,38 @@ function formatDescriptiveHeaderLabel(rawBase: string): string {
  * MS Forms repeated short headers (`Penampilan ... (Utuh)`, `Penampilan ... (Utuh)2`, `Rasa Gurih/Umami khas3`),
  * and explicit sample-coded headers (`Rasa_A`, `Rasa - Sampel B`, `Rasa (312)`, `Aroma_1`, `Aroma 2`).
  */
-function parseHorizontalAttributeHeader(header: string): { base: string; sampleTag: string } {
+function parseHorizontalAttributeHeader(header: string): {
+  base: string;
+  sampleTag: string;
+  embeddedDisplayName?: string;
+} {
   const trimmed = header.replace(/\u00A0/g, ' ').trim();
 
-  // Pattern 1: WebSPSS / MS Forms trailing digit (2..9) attached directly or with space
-  // Checked FIRST so "Penampilan (Utuh)2" and "Rasa Gurih/Umami khas3" match sampleTag="2"/"3"!
-  const trailingNum = trimmed.match(/^(.+?)\s*([2-9])$/);
-  if (trailingNum && !/\b(?:skala|skala\s*1|1\s*[-–]\s*)$/i.test(trailingNum[1].trim())) {
+  // Pattern 0: Embedded "KODE 211" / "MENU KODE 515" even in non-MS-Forms edited Excel headers
+  const embedded = extractEmbeddedSampleCode(trimmed);
+  if (embedded) {
+    const cleanBase = embedded.strippedHeader
+      .replace(/\bKODE\b/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return {
+      base: cleanBase || trimmed,
+      sampleTag: embedded.code,
+      embeddedDisplayName: embedded.displayName,
+    };
+  }
+
+  // Pattern 1: WebSPSS / MS Forms trailing digit (1..9) attached directly or with space
+  // Checked BEFORE parens/delimiters so "Penampilan (Utuh)2", "Penampilan secara keseluruhan?2",
+  // "Penampilan1/Penampilan2/Penampilan3" all map cleanly to base="Penampilan..." + sampleTag="1"/"2"/"3"!
+  const trailingNum = trimmed.match(/^(.+?)\s*([1-9])$/);
+  if (
+    trailingNum &&
+    !/[-–/:]\s*$/.test(trailingNum[1]) &&
+    !/\b(?:skala|skala\s*1|nilai|skor|rank|ranking|rangking|peringkat|urutan|1\s*[-–]\s*)$/i.test(
+      trailingNum[1].trim()
+    )
+  ) {
     return { base: trailingNum[1].trim(), sampleTag: trailingNum[2] };
   }
 
@@ -618,8 +969,12 @@ function isNumericColumn(rows: (string | number)[][], colIdx: number): boolean {
   return nonEmpty > 0 && numeric / nonEmpty >= 0.7;
 }
 
+const SUMMARY_ROW_LABEL_RE =
+  /^(?:rata\s*-?\s*rata|rerata|average|avg|mean|median|modus|sd|std(?:\.?\s*dev)?|stdev|simpangan\s*baku|min(?:imum)?|max(?:imum)?|total|jumlah|sum|count|t2b|b2b|top\s*2\s*box|bottom\s*2\s*box|persen(?:tase)?|%|summary|ringkasan|kesimpulan|somers|anova|p[\s-]*value|sig\.?|keterangan|catatan)\b/i;
+
 /**
- * Strips trailing/embedded Excel summary rows (e.g. `=AVERAGE(L2:L26)`, "RATA - RATA", blank-panelist footer rows).
+ * Strips trailing/embedded Excel summary rows (e.g. `=AVERAGE(...)`, "RATA - RATA", SD, T2B %, Min/Max,
+ * blank-score footer rows, and note rows) so 25 panelists stay strictly 25 panelists.
  */
 function stripSummaryRows(
   rows: (string | number)[][],
@@ -630,27 +985,97 @@ function stripSummaryRows(
     deptCol: number;
     prefCol: number;
     alasanCol: number;
+    sampleCol: number;
     attributeColIndices: number[];
   }
 ): { cleanedRows: (string | number)[][]; removedCount: number } {
   const hasAnyPanelistName =
     cols.panelisCol !== -1 && rows.some((r) => String(r[cols.panelisCol] ?? '').trim() !== '');
 
+  // Check whether the sheet's sensory scores are predominantly integers (1..5 Likert scale)
+  let totalIntScoreRows = 0;
+  let totalScoredRows = 0;
+  if (cols.attributeColIndices.length > 0) {
+    for (const r of rows) {
+      let validInt = 0;
+      let validAny = 0;
+      for (const ci of cols.attributeColIndices) {
+        const raw = r[ci];
+        if (raw === '' || raw === null || raw === undefined) continue;
+        const n = typeof raw === 'number' ? raw : Number(String(raw).replace(',', '.'));
+        if (Number.isFinite(n) && n >= 1 && n <= 5) {
+          validAny++;
+          if (Math.abs(n - Math.round(n)) <= 1e-6) validInt++;
+        }
+      }
+      if (validAny > 0) {
+        totalScoredRows++;
+        if (validInt === validAny) totalIntScoreRows++;
+      }
+    }
+  }
+  const sheetUsesIntegerLikert = totalScoredRows >= 3 && totalIntScoreRows / totalScoredRows >= 0.7;
+
   const cleanedRows: (string | number)[][] = [];
   let removedCount = 0;
 
   for (const r of rows) {
-    const firstNonEmpty = String(
-      r[cols.panelisCol] ?? r[cols.idCol] ?? r[0] ?? ''
-    )
-      .trim()
-      .toLowerCase();
-
-    if (/^(rata\s*-?\s*rata|average|mean|total|jumlah|summary|ringkasan)\b/.test(firstNonEmpty)) {
+    // 1. Check summary label keywords across key identifying cells
+    const labelCells = [
+      cols.panelisCol !== -1 ? r[cols.panelisCol] : undefined,
+      cols.idCol !== -1 ? r[cols.idCol] : undefined,
+      cols.sampleCol !== -1 ? r[cols.sampleCol] : undefined,
+      cols.genderCol !== -1 ? r[cols.genderCol] : undefined,
+      cols.deptCol !== -1 ? r[cols.deptCol] : undefined,
+      r[0],
+      r[1],
+    ];
+    const hasSummaryKeyword = labelCells.some((cell) => {
+      const txt = String(cell ?? '').trim();
+      return txt !== '' && SUMMARY_ROW_LABEL_RE.test(txt);
+    });
+    if (hasSummaryKeyword) {
       removedCount++;
       continue;
     }
 
+    // 2. Inspect sensory attribute scores on this row
+    let numericCount = 0;
+    let validScoreCount = 0;
+    let outOfRangeCount = 0;
+    let nonIntegerCount = 0;
+
+    if (cols.attributeColIndices.length > 0) {
+      for (const ci of cols.attributeColIndices) {
+        const raw = r[ci];
+        if (raw === '' || raw === null || raw === undefined) continue;
+        const num = typeof raw === 'number' ? raw : Number(String(raw).replace(',', '.'));
+        if (!Number.isFinite(num)) continue;
+        numericCount++;
+        if (num >= 1 && num <= 5) {
+          validScoreCount++;
+          if (Math.abs(num - Math.round(num)) > 1e-6) {
+            nonIntegerCount++;
+          }
+        } else {
+          outOfRangeCount++;
+        }
+      }
+
+      // Drop rows with zero valid 1..5 sensory scores (e.g. blank rows, note rows, SD < 1, T2B %, SUM/COUNT)
+      if (validScoreCount === 0) {
+        removedCount++;
+        continue;
+      }
+
+      // Drop rows where >= 50% of numeric entries are out of 1..5 range (e.g. T2B %, SUM, COUNT, SD)
+      if (numericCount > 0 && outOfRangeCount / numericCount >= 0.5) {
+        removedCount++;
+        continue;
+      }
+    }
+
+    // 3. Drop blank-panelist summary/average rows (e.g. `=AVERAGE(L2:L26)` producing 3.84, 4.12)
     if (hasAnyPanelistName) {
       const pEmpty = String(r[cols.panelisCol] ?? '').trim() === '';
       const idEmpty = cols.idCol === -1 || String(r[cols.idCol] ?? '').trim() === '';
@@ -659,10 +1084,20 @@ function stripSummaryRows(
       const prEmpty = cols.prefCol === -1 || String(r[cols.prefCol] ?? '').trim() === '';
       const alEmpty = cols.alasanCol === -1 || String(r[cols.alasanCol] ?? '').trim() === '';
 
-      if (pEmpty && idEmpty && gEmpty && dEmpty && prEmpty && alEmpty) {
-        removedCount++;
-        continue;
+      if (pEmpty) {
+        if (idEmpty && gEmpty && dEmpty && prEmpty && alEmpty) {
+          removedCount++;
+          continue;
+        }
+        if (sheetUsesIntegerLikert && nonIntegerCount > 0) {
+          removedCount++;
+          continue;
+        }
       }
+    } else if (sheetUsesIntegerLikert && validScoreCount >= 2 && nonIntegerCount / validScoreCount >= 0.5) {
+      // Even without a panelist name column, a row of decimal averages on an integer Likert sheet is a footer row
+      removedCount++;
+      continue;
     }
 
     cleanedRows.push(r);
@@ -689,7 +1124,7 @@ function generatePermutations<T>(items: T[]): T[][] {
  */
 function estimateSampleNamesFromPreferences(
   validRows: (string | number)[][],
-  prefCol: number,
+  getPrefString: (r: (string | number)[]) => string,
   usedTags: string[],
   currentSampleNames: string[],
   activeVariables: string[],
@@ -701,14 +1136,14 @@ function estimateSampleNamesFromPreferences(
   sampleMappingConfidence?: 'tinggi' | 'sedang' | 'rendah';
 } {
   const k = usedTags.length;
-  if (prefCol === -1 || k < 2 || k > 5) {
+  if (k < 2 || k > 5) {
     return { sampleNames: currentSampleNames, sampleMappingEstimated: false };
   }
 
   // Extract unique preference codes preserving order of first appearance
   const extractedPrefCodes: string[] = [];
   const parsedPrefs: string[][] = validRows.map((r) => {
-    const raw = String(r[prefCol] ?? '').trim();
+    const raw = getPrefString(r).trim();
     if (!raw) return [];
     const tokens = raw
       .split(/[;,|]+/)
@@ -881,10 +1316,48 @@ export function buildDatasetFromSheet(
   const panelisCandidates: number[] = [];
   const commentColIndices: number[] = [];
   const candidateAttrCols: number[] = [];
+  const rankSlotCols: Array<{ colIdx: number; rankPos: number }> = [];
+  const priceColEntries: Array<{ colIdx: number; embeddedCode?: string; priceRangeLabel: string }> = [];
+  const structuredCommentEntries: Array<{
+    colIdx: number;
+    field: string;
+    embeddedCode?: string;
+    sampleTag?: string;
+  }> = [];
 
   headers.forEach((h, idx) => {
+    // 1. Check Persepsi Harga columns first (their values are text-prefixed "4. Murah", not pure numbers)
+    const priceInfo = parsePricePerceptionHeader(h);
+    if (priceInfo.isPrice) {
+      priceColEntries.push({
+        colIdx: idx,
+        embeddedCode: priceInfo.embeddedCode,
+        priceRangeLabel: priceInfo.priceRangeLabel,
+      });
+      return;
+    }
+
+    // 2. Check structured per-sample qualitative prompts BEFORE isDemographicHeader so they never hijack PREFERENSI/ALASAN
+    const structCmt = classifyStructuredCommentHeader(h);
+    if (structCmt) {
+      structuredCommentEntries.push({
+        colIdx: idx,
+        field: structCmt.field,
+        embeddedCode: structCmt.embeddedCode,
+        sampleTag: structCmt.sampleTag,
+      });
+      return;
+    }
+
     const role = isDemographicHeader(h);
     if (role === 'ignore') return;
+    if (role === 'rank_slot') {
+      const rankPos = parseRankSlotNumber(h);
+      if (rankPos !== null) {
+        rankSlotCols.push({ colIdx: idx, rankPos });
+      }
+      return;
+    }
     if (role === 'index') {
       if (idCol === -1) idCol = idx;
       return;
@@ -907,14 +1380,19 @@ export function buildDatasetFromSheet(
     candidateAttrCols.push(idx);
   });
 
+  // Sort rankSlotCols by rank position (Peringkat 1, Peringkat 2, Peringkat 3, ...)
+  rankSlotCols.sort((a, b) => a.rankPos - b.rankPos);
+  const lastRankSlotCol = rankSlotCols.length > 0 ? Math.max(...rankSlotCols.map((s) => s.colIdx)) : -1;
+
   // Distinguish overall preference ALASAN vs per-sample KOMENTAR columns
   const sampleCommentColIndices: number[] = [];
   commentColIndices.forEach((idx) => {
     const h = headers[idx].trim();
     const isPrefReasonHeader =
       /alasan|memilih|ranking|rangking|peringkat|preferensi/i.test(h) &&
-      !/^(komentar|catatan|comment|notes)\s*[\d_-]/i.test(h);
-    const isAfterPref = prefCol !== -1 && idx > prefCol;
+      !/^(komentar|ulasan|catatan|comment|comments|review|notes)\s*[\d_-]/i.test(h);
+    const isAfterPref =
+      (prefCol !== -1 && idx > prefCol) || (lastRankSlotCol !== -1 && idx > lastRankSlotCol);
 
     if (alasanCol === -1 && (isPrefReasonHeader || isAfterPref)) {
       alasanCol = idx;
@@ -923,11 +1401,11 @@ export function buildDatasetFromSheet(
     }
   });
 
-  // If no explicit ALASAN was found and there is only 1 generic comment column after all attributes in non-vertical mode, keep it as ALASAN unless it explicitly says KOMENTAR/CATATAN
+  // If no explicit ALASAN was found and there is only 1 generic comment column after all attributes in non-vertical mode, keep it as ALASAN unless it explicitly says KOMENTAR/CATATAN/ULASAN
   if (alasanCol === -1 && sampleCommentColIndices.length === 1 && sampleCol === -1) {
     const onlyIdx = sampleCommentColIndices[0];
     const h = headers[onlyIdx].trim();
-    if (!/^(komentar|catatan|comment|notes)\b/i.test(h)) {
+    if (!/^(komentar|ulasan|catatan|comment|comments|review|notes)\b/i.test(h)) {
       alasanCol = onlyIdx;
       sampleCommentColIndices.length = 0;
     }
@@ -942,10 +1420,18 @@ export function buildDatasetFromSheet(
     panelisCol = nonEmptySpecific ?? nonEmptyAny ?? panelisCandidates[0];
   }
 
-  // Filter numeric attribute columns
-  const attributeColIndices = candidateAttrCols.filter((idx) => isNumericColumn(rows, idx));
+  // Filter numeric attribute columns (keep remaining non-numeric candidates for interleaved comment pairing)
+  const attributeColIndices: number[] = [];
+  const nonNumericCandidateCols: number[] = [];
+  candidateAttrCols.forEach((idx) => {
+    if (isNumericColumn(rows, idx)) {
+      attributeColIndices.push(idx);
+    } else {
+      nonNumericCandidateCols.push(idx);
+    }
+  });
 
-  // Strip trailing summary/average rows (e.g. MS Forms row 27 `=AVERAGE(L2:L26)`)
+  // Strip trailing summary/average/SD/T2B/blank-score rows so 25 panelists stay strictly 25 panelists
   const { cleanedRows: validRows, removedCount } = stripSummaryRows(rows, {
     idCol,
     panelisCol,
@@ -953,16 +1439,41 @@ export function buildDatasetFromSheet(
     deptCol,
     prefCol,
     alasanCol,
+    sampleCol,
     attributeColIndices,
   });
 
   if (removedCount > 0) {
-    warnings.push(`Melewati ${removedCount} baris ringkasan/rata-rata otomatis (bukan baris panelis).`);
+    warnings.push(`Melewati ${removedCount} baris ringkasan/footer otomatis (bukan baris panelis valid).`);
   }
 
   if (validRows.length === 0) {
     throw new Error('Tidak ditemukan baris data panelis yang valid pada sheet ini.');
   }
+
+  // Reconstruct PREFERENSI from separate "Peringkat 1..N" columns when no single PREFERENSI column exists
+  const usableRankSlots =
+    prefCol === -1 && rankSlotCols.length >= 2
+      ? rankSlotCols.filter((slot) =>
+          validRows.some((r) => {
+            const v = String(r[slot.colIdx] ?? '').trim();
+            return v !== '' && !v.includes(';');
+          })
+        )
+      : [];
+  const useReconstructedRankSlots = usableRankSlots.length >= 2;
+  const getRowPrefString = (r: (string | number)[]): string => {
+    if (prefCol !== -1) {
+      return String(r[prefCol] ?? '').trim();
+    }
+    if (useReconstructedRankSlots) {
+      const vals = usableRankSlots
+        .map((slot) => String(r[slot.colIdx] ?? '').trim())
+        .filter(Boolean);
+      return vals.length > 0 ? vals.join(';') : '';
+    }
+    return '';
+  };
 
   // Extract panel date if present
   let panelDate: string | undefined;
@@ -992,6 +1503,10 @@ export function buildDatasetFromSheet(
   const attrJoined = attributeColIndices.map((idx) => headers[idx]).join(' ').toLowerCase();
   const allJoined = headers.join(' ').toLowerCase();
   const fileHint = (options?.fileName || '').toLowerCase();
+  const hasHedonicPrompts =
+    /seberapa\s+suka|direkomendasikan|berkeinginan\s+untuk\s+membeli|minat\s*beli|purchase\s*intent|overall\s+liking|hedonik|kesukaan/.test(
+      attrJoined
+    );
   const detectedMode: TestMode =
     options?.modeOverride
       ? options.modeOverride
@@ -999,29 +1514,103 @@ export function buildDatasetFromSheet(
         ? 'deskriptif'
         : /hedonik|hedonic|kesukaan/.test(fileHint)
           ? 'hedonik'
-          : allJoined.includes('intensitas') ||
-              allJoined.includes('deskriptif') ||
-              (hasMultiLineMsForms && /seberapa|skala\s*:/i.test(attrJoined) && !/hedonik|overall liking|kesukaan/.test(attrJoined))
-            ? 'deskriptif'
-            : allJoined.includes('hedonik') || allJoined.includes('overall liking') || allJoined.includes('purchase')
-              ? 'hedonik'
-              : fallbackMode;
+          : hasHedonicPrompts
+            ? 'hedonik'
+            : allJoined.includes('intensitas') ||
+                allJoined.includes('deskriptif') ||
+                (hasMultiLineMsForms && /seberapa|skala\s*:/i.test(attrJoined) && !/hedonik|overall liking|kesukaan/.test(attrJoined))
+              ? 'deskriptif'
+              : allJoined.includes('hedonik') || allJoined.includes('overall liking') || allJoined.includes('purchase')
+                ? 'hedonik'
+                : fallbackMode;
 
   const scale = SCALES[detectedMode];
+
+  // Detect whether attribute columns clearly form repeated horizontal sample blocks
+  // (e.g. Penampilan, Penampilan2, Penampilan3 or embedded KODE 211 / 515 / 983 / 612)
+  const attrKeyCounts = new Map<string, number>();
+  const embeddedCodesInAttrs = new Set<string>();
+  const explicitSampleTagsInAttrs = new Set<string>();
+  attributeColIndices.forEach((colIdx) => {
+    const h = headers[colIdx];
+    const emb = extractEmbeddedSampleCode(h);
+    if (emb) embeddedCodesInAttrs.add(emb.code.toLowerCase());
+    if (hasMultiLineMsForms && isMsFormsAttributeHeader(h)) {
+      const parsed = parseMsFormsAttributeHeader(h, detectedMode);
+      attrKeyCounts.set(parsed.key, (attrKeyCounts.get(parsed.key) || 0) + 1);
+    } else {
+      const parsed = parseHorizontalAttributeHeader(h);
+      const k = slugifyVarKey(parsed.base);
+      attrKeyCounts.set(k, (attrKeyCounts.get(k) || 0) + 1);
+      if (parsed.sampleTag !== '1') explicitSampleTagsInAttrs.add(parsed.sampleTag);
+    }
+  });
+  const repeatedKeyCount = Array.from(attrKeyCounts.values()).filter((c) => c >= 2).length;
+  const isClearlyWideHorizontal =
+    repeatedKeyCount >= 2 ||
+    embeddedCodesInAttrs.size >= 2 ||
+    (repeatedKeyCount >= 1 && explicitSampleTagsInAttrs.size >= 1);
 
   // Determine layout
   let layout: 'horizontal' | 'vertical';
   if (requestedLayout === 'horizontal' || requestedLayout === 'vertical') {
     layout = requestedLayout;
   } else {
-    layout = !isMsForms && sampleCol !== -1 ? 'vertical' : 'horizontal';
+    layout = !isMsForms && !isClearlyWideHorizontal && sampleCol !== -1 ? 'vertical' : 'horizontal';
   }
+
+  // Guard against forcing Vertical on a wide Horizontal sheet (prevents variable duplication & scrambled panelists!)
+  if (layout === 'vertical' && isClearlyWideHorizontal) {
+    let hasRepeatedPanelistRows = false;
+    if (panelisCol !== -1) {
+      const seenNames = new Set<string>();
+      for (const r of validRows) {
+        const n = String(r[panelisCol] ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+        if (!n) continue;
+        if (seenNames.has(n)) {
+          hasRepeatedPanelistRows = true;
+          break;
+        }
+        seenNames.add(n);
+      }
+    }
+    if (sampleCol === -1 || !hasRepeatedPanelistRows) {
+      layout = 'horizontal';
+      warnings.push(
+        'File terdeteksi berstruktur Horizontal (kolom atribut berulang untuk beberapa sampel, 1 baris = 1 panelis). Sistem otomatis memakai format Horizontal agar variabel tidak terduplikasi dan data panelis tetap akurat.'
+      );
+    }
+  }
+
+  const excludedForSampleGuess = new Set<number>([
+    idCol,
+    dateCol,
+    panelisCol,
+    genderCol,
+    usiaCol,
+    deptCol,
+    prefCol,
+    alasanCol,
+    ...attributeColIndices,
+    ...priceColEntries.map((e) => e.colIdx),
+    ...structuredCommentEntries.map((e) => e.colIdx),
+    ...rankSlotCols.map((e) => e.colIdx),
+    ...sampleCommentColIndices,
+  ]);
 
   if (layout === 'vertical' && sampleCol === -1) {
     for (let idx = 0; idx < headers.length; idx++) {
-      if ([idCol, dateCol, panelisCol, genderCol, usiaCol, deptCol, prefCol, alasanCol].includes(idx)) continue;
-      if (attributeColIndices.includes(idx)) continue;
-      if (isDemographicHeader(headers[idx]) === 'ignore') continue;
+      if (excludedForSampleGuess.has(idx)) continue;
+      const role = isDemographicHeader(headers[idx]);
+      if (role === 'ignore' || role === 'rank_slot' || role === 'alasan') continue;
+      const h = headers[idx].trim();
+      if (
+        h.length > 32 ||
+        h.includes('?') ||
+        /tuliskan|komentar|ulasan|alasan|harga|peringkat|rank/i.test(h)
+      ) {
+        continue;
+      }
       const uniq = new Set(validRows.map((r) => String(r[idx] ?? '').trim()).filter(Boolean));
       if (uniq.size >= 1 && uniq.size <= 5) {
         sampleCol = idx;
@@ -1078,29 +1667,59 @@ export function buildDatasetFromSheet(
     }
 
     const panelistMap = new Map<string, DataRow>();
+    const autoSampleSeen = new Map<string, Set<number>>();
     let autoIdx = 1;
+    let currentAutoName = '';
     validRows.forEach((r) => {
       const sampleVal = String(r[sampleCol] ?? '').trim();
       const sIdx = sampleNames.indexOf(sampleVal);
       if (sIdx === -1) return;
 
-      const pName =
-        panelisCol !== -1 && String(r[panelisCol] ?? '').trim()
-          ? String(r[panelisCol]).trim()
-          : `P${String(autoIdx++).padStart(2, '0')}`;
+      const explicitName = panelisCol !== -1 ? String(r[panelisCol] ?? '').trim().replace(/\s+/g, ' ') : '';
+      let pName: string;
+      let pKey: string;
+      if (explicitName) {
+        pName = explicitName;
+        pKey = explicitName.toLowerCase();
+      } else {
+        if (!currentAutoName || autoSampleSeen.get(currentAutoName)?.has(sIdx)) {
+          currentAutoName = `P${String(autoIdx++).padStart(2, '0')}`;
+          autoSampleSeen.set(currentAutoName, new Set());
+        }
+        autoSampleSeen.get(currentAutoName)!.add(sIdx);
+        pName = currentAutoName;
+        pKey = currentAutoName.toLowerCase();
+      }
 
-      if (!panelistMap.has(pName)) {
-        panelistMap.set(pName, {
+      const rowPrefStr = getRowPrefString(r);
+      if (!panelistMap.has(pKey)) {
+        panelistMap.set(pKey, {
           'Nama Panelis': pName,
           'Jenis Kelamin': genderCol !== -1 ? parseCellValue(String(r[genderCol] ?? ''), 'Jenis Kelamin') : '',
           Usia: usiaCol !== -1 ? parseCellValue(String(r[usiaCol] ?? ''), 'Usia') : '',
           Departement: deptCol !== -1 ? parseCellValue(String(r[deptCol] ?? ''), 'Departement') : '',
-          PREFERENSI: prefCol !== -1 ? parseCellValue(String(r[prefCol] ?? ''), 'PREFERENSI') : '',
+          PREFERENSI: rowPrefStr ? parseCellValue(rowPrefStr, 'PREFERENSI') : '',
           ALASAN: alasanCol !== -1 ? parseCellValue(String(r[alasanCol] ?? ''), 'ALASAN') : '',
         });
       }
 
-      const targetRow = panelistMap.get(pName)!;
+      const targetRow = panelistMap.get(pKey)!;
+      if (genderCol !== -1 && targetRow['Jenis Kelamin'] === '' && String(r[genderCol] ?? '').trim()) {
+        targetRow['Jenis Kelamin'] = parseCellValue(String(r[genderCol] ?? ''), 'Jenis Kelamin');
+      }
+      if (usiaCol !== -1 && targetRow.Usia === '' && String(r[usiaCol] ?? '').trim()) {
+        targetRow.Usia = parseCellValue(String(r[usiaCol] ?? ''), 'Usia');
+      }
+      if (deptCol !== -1 && targetRow.Departement === '' && String(r[deptCol] ?? '').trim()) {
+        targetRow.Departement = parseCellValue(String(r[deptCol] ?? ''), 'Departement');
+      }
+      if (targetRow.PREFERENSI === '' && rowPrefStr) {
+        targetRow.PREFERENSI = parseCellValue(rowPrefStr, 'PREFERENSI');
+      }
+      if (alasanCol !== -1 && targetRow.ALASAN === '' && String(r[alasanCol] ?? '').trim()) {
+        targetRow.ALASAN = parseCellValue(String(r[alasanCol] ?? ''), 'ALASAN');
+      }
+
       const sf = sIdx === 0 ? '' : String(sIdx + 1);
       attrMeta.forEach(({ colIdx, hedonik }) => {
         const colName = hedonik + sf;
@@ -1132,6 +1751,7 @@ export function buildDatasetFromSheet(
       variableDefs,
       dataRows: finalVerticalRows,
       detectedMode,
+      reconstructedRankingCols: useReconstructedRankSlots ? usableRankSlots.length : undefined,
       panelDate,
       isMsForms: false,
       warnings,
@@ -1146,9 +1766,12 @@ export function buildDatasetFromSheet(
   const sampleTagsOrder: string[] = [];
   const attrOrder: { key: string; label: string; rawBase: string; scaleLabels?: string[] }[] = [];
   const gridMap = new Map<string, number>(); // `${sampleTag}::${key}` -> colIdx
+  const tagToSampleDisplay = new Map<string, string>();
+  const colToSampleTag = new Map<number, string>(); // tracks which sampleTag each sensory column belongs to
+  const colToAttrKey = new Map<number, string>(); // tracks which attr key each sensory column belongs to
 
   if (isMsForms) {
-    // Group repeated MS Forms question blocks sequentially into Sample 1 (A), Sample 2 (B), Sample 3 (C)...
+    // Group repeated MS Forms question blocks sequentially or by embedded KODE XXX
     const keyByQuestionBase = new Map<string, string>();
     const occurrenceCount = new Map<string, number>();
 
@@ -1159,6 +1782,8 @@ export function buildDatasetFromSheet(
       let parsedLabel = '';
       let parsedRawBase = '';
       let parsedScaleLabels: string[] | undefined;
+      let embeddedCode: string | undefined;
+      let explicitTag: string | undefined;
 
       if (hasMultiLineMsForms && isMsFormsAttributeHeader(rawHeader)) {
         const parsed = parseMsFormsAttributeHeader(rawHeader, detectedMode);
@@ -1167,19 +1792,36 @@ export function buildDatasetFromSheet(
         parsedLabel = parsed.label;
         parsedRawBase = parsed.questionBase;
         parsedScaleLabels = parsed.scaleLabels;
+        embeddedCode = parsed.embeddedCode;
       } else {
-        // Short-header MS Forms export (e.g. "Penampilan Potongan Daging Tidak Hancur (Utuh)", "...2", "...3")
+        // Short-header MS Forms export (e.g. "Penampilan secara keseluruhan", "...2", "...3"
+        // or "Penampilan Potongan Daging Tidak Hancur (Utuh)", "...2", "...3")
         const parsed = parseHorizontalAttributeHeader(rawHeader);
         parsedRawBase = parsed.base;
         qNorm = parsed.base.toLowerCase().replace(/\s+/g, ' ').trim();
         parsedKey = slugifyVarKey(parsed.base);
+        if (parsed.embeddedDisplayName) {
+          embeddedCode = parsed.sampleTag;
+        } else if (parsed.sampleTag !== '1') {
+          explicitTag = parsed.sampleTag;
+        }
         parsedLabel =
           parsedKey === 'overall' && /overall\s+liking/i.test(parsed.base)
             ? 'Overall Liking'
-            : formatDescriptiveHeaderLabel(parsed.base);
+            : formatVarLabel(parsed.base, parsedKey, detectedMode);
       }
 
+      // If parsedKey is a standard canonical hedonic key (penampilan, aroma, tekstur, rasa, aftertaste, warna, overall, recommended, purchase_intent),
+      // merge minor question wording differences between samples (e.g. sample 1 has "secara keseluruhan" and sample 2 omits it) into the same key!
+      const isCanonicalKey = Boolean(DEFAULT_VARIABLE_DEFS[parsedKey]);
       let key = keyByQuestionBase.get(qNorm);
+      if (!key && isCanonicalKey && attrOrder.some((a) => a.key === parsedKey)) {
+        const candidateTag = embeddedCode || explicitTag;
+        if (!candidateTag || !gridMap.has(`${candidateTag}::${parsedKey}`)) {
+          key = parsedKey;
+          keyByQuestionBase.set(qNorm, key);
+        }
+      }
       if (!key) {
         key = parsedKey;
         if (attrOrder.some((a) => a.key === key)) {
@@ -1199,18 +1841,31 @@ export function buildDatasetFromSheet(
         }
       }
 
-      const occ = (occurrenceCount.get(key) || 0) + 1;
-      occurrenceCount.set(key, occ);
-      const tag = String(occ);
+      let tag = '';
+      if (embeddedCode) {
+        tag = embeddedCode;
+        if (!tagToSampleDisplay.has(tag)) {
+          tagToSampleDisplay.set(tag, `Kode ${embeddedCode}`);
+        }
+      } else {
+        const occ = (occurrenceCount.get(key) || 0) + 1;
+        occurrenceCount.set(key, occ);
+        tag = String(occ);
+      }
       if (!sampleTagsOrder.includes(tag)) {
         sampleTagsOrder.push(tag);
       }
       gridMap.set(`${tag}::${key}`, colIdx);
+      colToSampleTag.set(colIdx, tag);
+      colToAttrKey.set(colIdx, key);
     });
   } else {
     attributeColIndices.forEach((colIdx) => {
       const parsed = parseHorizontalAttributeHeader(headers[colIdx]);
       const key = slugifyVarKey(parsed.base);
+      if (parsed.embeddedDisplayName && !tagToSampleDisplay.has(parsed.sampleTag)) {
+        tagToSampleDisplay.set(parsed.sampleTag, parsed.embeddedDisplayName);
+      }
       if (!sampleTagsOrder.includes(parsed.sampleTag)) {
         sampleTagsOrder.push(parsed.sampleTag);
       }
@@ -1224,12 +1879,16 @@ export function buildDatasetFromSheet(
       const mapKey = `${parsed.sampleTag}::${key}`;
       if (!gridMap.has(mapKey)) {
         gridMap.set(mapKey, colIdx);
+        colToSampleTag.set(colIdx, parsed.sampleTag);
+        colToAttrKey.set(colIdx, key);
       } else {
         let slot = 2;
         while (gridMap.has(`${slot}::${key}`)) slot++;
         const altTag = String(slot);
         if (!sampleTagsOrder.includes(altTag)) sampleTagsOrder.push(altTag);
         gridMap.set(`${altTag}::${key}`, colIdx);
+        colToSampleTag.set(colIdx, altTag);
+        colToAttrKey.set(colIdx, key);
       }
     });
   }
@@ -1240,7 +1899,66 @@ export function buildDatasetFromSheet(
   const usedTags = sampleTagsOrder.slice(0, 5);
   const numSamples = Math.max(1, usedTags.length);
 
+  // Layer 2: Interleaved Score -> Review/Comment adjacency pairing for Panel Komersial T2B!
+  // Automatically binds a non-numeric text column sitting immediately to the right of a sensory score column
+  // (e.g. [Penampilan] | [Ulasan] | [Aroma] | [Ulasan2] | [Tekstur] | [Ulasan3] | [Rasa] | [Ulasan4]),
+  // while preserving single end-of-block generic per-sample KOMENTAR columns (like Beef Teriyaki).
+  const NON_INTERLEAVED_TARGET_KEYS = new Set(['overall', 'recommended', 'purchase_intent']);
+  const assignedStructCols = new Set(structuredCommentEntries.map((e) => e.colIdx));
+
+  // 2a. Non-numeric candidate columns sitting immediately after a sensory score column
+  nonNumericCandidateCols.forEach((cIdx) => {
+    if (assignedStructCols.has(cIdx)) return;
+    const prevCol = cIdx - 1;
+    const prevAttrKey = colToAttrKey.get(prevCol);
+    const prevTag = colToSampleTag.get(prevCol);
+    if (!prevAttrKey || !prevTag || NON_INTERLEAVED_TARGET_KEYS.has(prevAttrKey)) return;
+    // Must contain at least some non-empty text values
+    if (isColumnEmpty(validRows, cIdx)) return;
+    structuredCommentEntries.push({
+      colIdx: cIdx,
+      field: prevAttrKey,
+      sampleTag: prevTag,
+    });
+    assignedStructCols.add(cIdx);
+  });
+
+  // 2b. Generic comment/ulasan columns (from sampleCommentColIndices) interleaved right after sensory score columns
+  const remainingSampleCommentColIndices: number[] = [];
+  const interleavedCommentCandidates = sampleCommentColIndices.filter((cIdx) => {
+    const prevAttrKey = colToAttrKey.get(cIdx - 1);
+    return Boolean(prevAttrKey && !NON_INTERLEAVED_TARGET_KEYS.has(prevAttrKey));
+  });
+  const looksLikeInterleavedComments =
+    interleavedCommentCandidates.length > numSamples ||
+    (interleavedCommentCandidates.length >= 2 &&
+      interleavedCommentCandidates.some((cIdx) => {
+        const prevAttrKey = colToAttrKey.get(cIdx - 1);
+        const lastAttrKey = attrOrder[attrOrder.length - 1]?.key;
+        return prevAttrKey !== lastAttrKey;
+      }));
+
+  sampleCommentColIndices.forEach((cIdx) => {
+    if (looksLikeInterleavedComments && !assignedStructCols.has(cIdx)) {
+      const prevAttrKey = colToAttrKey.get(cIdx - 1);
+      const prevTag = colToSampleTag.get(cIdx - 1);
+      if (prevAttrKey && prevTag && !NON_INTERLEAVED_TARGET_KEYS.has(prevAttrKey)) {
+        structuredCommentEntries.push({
+          colIdx: cIdx,
+          field: prevAttrKey,
+          sampleTag: prevTag,
+        });
+        assignedStructCols.add(cIdx);
+        return;
+      }
+    }
+    remainingSampleCommentColIndices.push(cIdx);
+  });
+
   const initialSampleNames = usedTags.map((tag, i) => {
+    if (tagToSampleDisplay.has(tag)) {
+      return tagToSampleDisplay.get(tag)!;
+    }
     if (/^[1-5]$/.test(tag)) {
       return `Sampel ${['A', 'B', 'C', 'D', 'E'][i]}`;
     }
@@ -1265,10 +1983,10 @@ export function buildDatasetFromSheet(
     variableDefs[key] = scaleLabels ? { label, hedonik, scaleLabels } : { label, hedonik };
   });
 
-  // Estimate block-to-sample-code mapping from PREFERENSI when headers do not name the codes
+  // Estimate block-to-sample-code mapping from PREFERENSI (or reconstructed Peringkat 1..N) when headers do not name the codes
   const prefEstimation = estimateSampleNamesFromPreferences(
     validRows,
-    prefCol,
+    getRowPrefString,
     usedTags,
     initialSampleNames,
     activeVariables,
@@ -1276,11 +1994,98 @@ export function buildDatasetFromSheet(
   );
   const sampleNames = prefEstimation.sampleNames;
 
-  // Map per-sample comment columns (by matching sampleTag or positional sequence)
+  // Build helper to resolve which sample block a column sits inside (handles header typos like "MENU KODE 515" inside block Kode 983!)
+  const findNearestPrecedingSampleIdx = (colIdx: number): number => {
+    for (let c = colIdx - 1; c >= 0; c--) {
+      const t = colToSampleTag.get(c);
+      if (t !== undefined) {
+        const idx = usedTags.indexOf(t);
+        if (idx !== -1) return idx;
+      }
+    }
+    return -1;
+  };
+
+  // Map Persepsi Harga columns to sample indices (0..numSamples-1)
+  const priceColBySample = new Map<number, number>();
+  let priceRangeLabel = '';
+  priceColEntries.forEach((entry) => {
+    if (!priceRangeLabel && entry.priceRangeLabel) {
+      priceRangeLabel = entry.priceRangeLabel;
+    }
+    const blockIdx = findNearestPrecedingSampleIdx(entry.colIdx);
+    const codeIdx = entry.embeddedCode
+      ? usedTags.findIndex((t) => t.toLowerCase() === entry.embeddedCode!.toLowerCase())
+      : -1;
+
+    if (blockIdx !== -1 && !priceColBySample.has(blockIdx)) {
+      if (codeIdx !== -1 && codeIdx !== blockIdx) {
+        warnings.push(
+          `Header kolom Harga pada blok ${sampleNames[blockIdx]} tertulis "Kode ${entry.embeddedCode}" — otomatis dipetakan ke ${sampleNames[blockIdx]} sesuai urutan blok.`
+        );
+      }
+      priceColBySample.set(blockIdx, entry.colIdx);
+    } else if (codeIdx !== -1 && !priceColBySample.has(codeIdx)) {
+      priceColBySample.set(codeIdx, entry.colIdx);
+    } else {
+      for (let s = 0; s < numSamples; s++) {
+        if (!priceColBySample.has(s)) {
+          priceColBySample.set(s, entry.colIdx);
+          break;
+        }
+      }
+    }
+  });
+
+  // Map structured per-sample comment columns: sampleIdx -> field -> colIdx
+  const structuredCommentsBySample = new Map<number, Map<string, number>>();
+  structuredCommentEntries.forEach((entry) => {
+    const blockIdx = findNearestPrecedingSampleIdx(entry.colIdx);
+    const codeIdx = entry.embeddedCode
+      ? usedTags.findIndex((t) => t.toLowerCase() === entry.embeddedCode!.toLowerCase())
+      : -1;
+    const explicitTagIdx = entry.sampleTag
+      ? usedTags.findIndex((t) => t.toLowerCase() === entry.sampleTag!.toLowerCase())
+      : -1;
+    let targetSampleIdx = codeIdx !== -1 ? codeIdx : explicitTagIdx !== -1 ? explicitTagIdx : blockIdx;
+    if (targetSampleIdx !== -1 && structuredCommentsBySample.get(targetSampleIdx)?.has(entry.field)) {
+      // Handle possible typo in embeddedCode/tag by preferring current block if empty
+      if (blockIdx !== -1 && !structuredCommentsBySample.get(blockIdx)?.has(entry.field)) {
+        targetSampleIdx = blockIdx;
+      }
+    }
+    if (targetSampleIdx === -1) {
+      for (let s = 0; s < numSamples; s++) {
+        if (!structuredCommentsBySample.get(s)?.has(entry.field)) {
+          targetSampleIdx = s;
+          break;
+        }
+      }
+    }
+    if (targetSampleIdx >= 0 && targetSampleIdx < numSamples) {
+      if (!structuredCommentsBySample.has(targetSampleIdx)) {
+        structuredCommentsBySample.set(targetSampleIdx, new Map());
+      }
+      structuredCommentsBySample.get(targetSampleIdx)!.set(entry.field, entry.colIdx);
+    }
+  });
+
+  // Identify which active sensory variables have paired per-attribute comment/review columns
+  const pairedAttrSet = new Set<string>();
+  structuredCommentsBySample.forEach((fieldMap) => {
+    fieldMap.forEach((_colIdx, field) => {
+      if (activeVariables.includes(field)) {
+        pairedAttrSet.add(field);
+      }
+    });
+  });
+  const pairedCommentAttributes = activeVariables.filter((k) => pairedAttrSet.has(k));
+
+  // Map legacy per-sample comment columns (by matching sampleTag or positional sequence)
   const sampleCommentMap = new Map<number, number>(); // 0-based sampleIdx -> source colIdx
-  if (sampleCommentColIndices.length > 0) {
+  if (remainingSampleCommentColIndices.length > 0) {
     const unmatched: number[] = [];
-    sampleCommentColIndices.forEach((cIdx) => {
+    remainingSampleCommentColIndices.forEach((cIdx) => {
       const parsed = parseHorizontalAttributeHeader(headers[cIdx]);
       const tagMatch = usedTags.findIndex(
         (t) => t.toLowerCase() === parsed.sampleTag.toLowerCase()
@@ -1301,6 +2106,12 @@ export function buildDatasetFromSheet(
     });
   }
 
+  const isMeaningfulCommentText = (txt: string): boolean => {
+    const t = txt.trim();
+    if (!t) return false;
+    return !/^(-+|–+|—+|\.|tidak ada|tdk ada|ga ada|gak ada|none|n\/a|ok|oke|sudah oke|sudah ok|cukup|belum ada)$/i.test(t);
+  };
+
   const dataRows: DataRow[] = validRows.map((r, rIdx) => {
     const row: DataRow = {
       'Nama Panelis':
@@ -1319,16 +2130,65 @@ export function buildDatasetFromSheet(
         const srcIdx = gridMap.get(`${tag}::${key}`);
         row[colName] = srcIdx !== undefined ? parseCellValue(String(r[srcIdx] ?? ''), colName) : '';
       });
+
+      // Price Perception column (stored in HARGA, HARGA2, ... auxiliary keys)
+      const priceColIdx = priceColBySample.get(sIdx);
+      if (priceColIdx !== undefined) {
+        const pScore = parsePricePerceptionScore(r[priceColIdx]);
+        if (pScore !== '') {
+          row[getSamplePriceCol(sIdx + 1)] = pScore;
+        }
+      }
+
+      // Structured comments (stored in __CMT_<field><sf>)
+      const structMap = structuredCommentsBySample.get(sIdx);
+      const summaryParts: string[] = [];
+      if (structMap) {
+        structMap.forEach((cIdx, field) => {
+          const text = String(r[cIdx] ?? '').trim();
+          row[getStructuredCommentCol(field, sIdx + 1)] = text;
+          if (
+            (field === 'paling_disukai' || field === 'kurang_disukai' || field === 'perbaikan') &&
+            isMeaningfulCommentText(text)
+          ) {
+            const labelMap: Record<string, string> = {
+              paling_disukai: 'Suka',
+              kurang_disukai: 'Kurang',
+              perbaikan: 'Saran',
+            };
+            summaryParts.push(`${labelMap[field]}: ${text}`);
+          }
+        });
+      }
+
       const commentColKey = getSampleCommentCol(sIdx + 1);
       const commentSrcIdx = sampleCommentMap.get(sIdx);
-      row[commentColKey] =
-        commentSrcIdx !== undefined ? parseCellValue(String(r[commentSrcIdx] ?? ''), commentColKey) : '';
+      if (commentSrcIdx !== undefined) {
+        row[commentColKey] = parseCellValue(String(r[commentSrcIdx] ?? ''), commentColKey);
+      } else if (summaryParts.length > 0) {
+        row[commentColKey] = summaryParts.join(' | ');
+      } else {
+        row[commentColKey] = '';
+      }
     });
 
-    row['PREFERENSI'] = prefCol !== -1 ? parseCellValue(String(r[prefCol] ?? ''), 'PREFERENSI') : '';
+    const rowPrefStr = getRowPrefString(r);
+    row['PREFERENSI'] = rowPrefStr ? parseCellValue(rowPrefStr, 'PREFERENSI') : '';
     row['ALASAN'] = alasanCol !== -1 ? parseCellValue(String(r[alasanCol] ?? ''), 'ALASAN') : '';
     return row;
   });
+
+  const hasPriceData = priceColBySample.size > 0;
+  const structuredCommentCount = structuredCommentEntries.length;
+  const recommendedHedonikFormat: HedonikReportFormat | undefined =
+    detectedMode === 'hedonik'
+      ? activeVariables.includes('recommended') ||
+        activeVariables.includes('purchase_intent') ||
+        hasPriceData ||
+        structuredCommentCount > 0
+        ? 'panel_komersial'
+        : 'standard'
+      : undefined;
 
   void getDefaultTargetForSampleCount(numSamples);
 
@@ -1340,6 +2200,12 @@ export function buildDatasetFromSheet(
     variableDefs,
     dataRows,
     detectedMode,
+    recommendedHedonikFormat,
+    priceRangeLabel: priceRangeLabel || undefined,
+    hasPriceData,
+    structuredCommentCount,
+    pairedCommentAttributes: pairedCommentAttributes.length > 0 ? pairedCommentAttributes : undefined,
+    reconstructedRankingCols: useReconstructedRankSlots ? usableRankSlots.length : undefined,
     panelDate,
     isMsForms,
     extractedPrefCodes: prefEstimation.extractedPrefCodes,

@@ -189,7 +189,7 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
       </div>
 
       {/* Scrollable Output Content */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-5 pb-16">
         <div className={isFullWidth ? 'max-w-6xl mx-auto w-full space-y-4' : 'space-y-3.5'}>
           {!results ? (
             <div className="min-h-[300px] flex flex-col items-center justify-center text-center p-8 rounded-xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#0f1625] surface-card">
@@ -394,13 +394,21 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
               </div>
 
               {/* 1. Uji Asumsi (Gold) */}
-              {results.isGold && Object.keys(results.normalityResults).length > 0 && (
+              {results.isGold && Object.keys(results.normalityResults).length > 0 && (() => {
+                const allAssumptionsPassed = results.spiderLabels.every((lbl) => {
+                  const swList = results.normalityResults[lbl] || [];
+                  const lev = results.leveneResults[lbl];
+                  return swList.every((s) => s.isNormal) && (lev?.isHomogeneous ?? true);
+                });
+                return (
                 <CollapsibleCard
                   title="1. Uji Asumsi Parametrik (Shapiro-Wilk Royston AS R94 & Levene)"
                   subtitle={
                     results.useFriedmanFallback
                       ? 'Asumsi tidak terpenuhi secara global — sistem beralih ke Friedman sebagai acuan utama'
-                      : 'Seluruh atribut memenuhi asumsi normalitas & homogenitas (p > 0,05)'
+                      : !allAssumptionsPassed
+                        ? 'Sebagian/seluruh atribut tidak memenuhi asumsi normalitas atau homogenitas (p ≤ 0,05) — ANOVA + Duncan tetap digunakan sesuai metode terpilih (lihat Friedman sebagai pembanding)'
+                        : 'Seluruh atribut memenuhi asumsi normalitas & homogenitas (p > 0,05)'
                   }
                 >
                   <div className="overflow-x-auto">
@@ -408,8 +416,8 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
                       <thead>
                         <tr className="bg-slate-50/90 dark:bg-slate-800/45 border-y border-slate-200/80 dark:border-slate-800 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-sans">
                           <th className="py-2.5 px-3 text-left">Atribut</th>
-                          {results.sampleNames.map((sn) => (
-                            <th key={sn} className="py-2.5 px-3 text-right whitespace-nowrap">
+                          {results.sampleNames.map((sn, idx) => (
+                            <th key={`${sn}-${idx}`} className="py-2.5 px-3 text-right whitespace-nowrap">
                               SW {sn} (p)
                             </th>
                           ))}
@@ -428,9 +436,9 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
                               <td className="py-2.5 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                                 {lbl}
                               </td>
-                              {swList.map((sw) => (
+                              {swList.map((sw, swIdx) => (
                                 <td
-                                  key={sw.sample}
+                                  key={`${sw.sample}-${swIdx}`}
                                   className={`py-2.5 px-3 text-right whitespace-nowrap ${
                                     sw.isNormal
                                       ? 'text-slate-700 dark:text-slate-300'
@@ -466,7 +474,8 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
                     </table>
                   </div>
                 </CollapsibleCard>
-              )}
+                );
+              })()}
 
               {/* 2. Ringkasan Mean, Signifikansi & Duncan */}
               <CollapsibleCard
@@ -482,16 +491,16 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
                     <thead>
                       <tr className="bg-slate-50/90 dark:bg-slate-800/45 border-y border-slate-200/80 dark:border-slate-800 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-sans">
                         <th className="py-2.5 px-3 text-left">Atribut</th>
-                        {results.sampleNames.map((sn) => (
-                          <th key={sn} className="py-2.5 px-3 text-right whitespace-nowrap">
+                        {results.sampleNames.map((sn, idx) => (
+                          <th key={`${sn}-${idx}`} className="py-2.5 px-3 text-right whitespace-nowrap">
                             {sn}
                           </th>
                         ))}
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">
-                          {results.useFriedmanFallback ? 'χ² (Friedman)' : 'F (ANOVA)'}
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap normal-case">
+                          {results.useFriedmanFallback ? 'χ² (FRIEDMAN)' : 'F (ANOVA)'}
                         </th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">p-Value</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">η²</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap normal-case">η²</th>
                         <th className="py-2.5 px-3 text-center">Status</th>
                       </tr>
                     </thead>
@@ -640,7 +649,7 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
                           <th className="py-2 px-3 text-right">MS Error</th>
                           <th className="py-2 px-3 text-right">F</th>
                           <th className="py-2 px-3 text-right">p-Val</th>
-                          <th className="py-2 px-3 text-right">ω²</th>
+                          <th className="py-2 px-3 text-right normal-case">ω²</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -679,11 +688,11 @@ export const OutputViewer: React.FC<OutputViewerProps> = ({
                         <tr className="bg-slate-50/90 dark:bg-slate-800/45 border-y border-slate-200/80 dark:border-slate-800 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 font-sans">
                           <th className="py-2 px-3 text-left">Atribut</th>
                           <th className="py-2 px-3 text-right">N</th>
-                          <th className="py-2 px-3 text-right">χ²</th>
+                          <th className="py-2 px-3 text-right normal-case">χ²</th>
                           <th className="py-2 px-3 text-right">df</th>
                           <th className="py-2 px-3 text-right">p-Value</th>
-                          {results.sampleNames.map((sn) => (
-                            <th key={sn} className="py-2 px-3 text-right whitespace-nowrap">
+                          {results.sampleNames.map((sn, idx) => (
+                            <th key={`${sn}-${idx}`} className="py-2 px-3 text-right whitespace-nowrap">
                               Rank {sn}
                             </th>
                           ))}

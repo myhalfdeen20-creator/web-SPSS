@@ -133,10 +133,22 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     .some((n, i) => (draftNames[i] ?? '').trim() !== n);
 
   const handleApply = () => {
-    const cleaned = draftNames
-      .slice(0, numSamples)
-      .map((name, i) => name.trim() || `Sampel ${['A', 'B', 'C', 'D', 'E'][i]}`);
+    const used = new Map<string, number>();
+    const cleaned = draftNames.slice(0, numSamples).map((name, i) => {
+      const base = name.trim() || `Sampel ${['A', 'B', 'C', 'D', 'E'][i]}`;
+      const lower = base.toLowerCase();
+      const count = (used.get(lower) ?? 0) + 1;
+      used.set(lower, count);
+      return count === 1 ? base : `${base} (${count})`;
+    });
     onApplySampleNames(cleaned);
+  };
+
+  const handleMobileTabSelect = (tab: WorkspaceTab) => {
+    if (layoutMode !== 'tabs') {
+      onChangeLayoutMode('tabs');
+    }
+    onSelectTab(tab);
   };
 
   const configPanelContent = (
@@ -854,7 +866,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
             type="button"
             role="tab"
             aria-selected={activeTab === 'data'}
-            onClick={() => onSelectTab('data')}
+            onClick={() => handleMobileTabSelect('data')}
             className={`h-10 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
               activeTab === 'data'
                 ? 'border-blue-600 text-blue-700 dark:text-blue-400'
@@ -868,7 +880,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
             type="button"
             role="tab"
             aria-selected={activeTab === 'output'}
-            onClick={() => onSelectTab('output')}
+            onClick={() => handleMobileTabSelect('output')}
             className={`h-10 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
               activeTab === 'output'
                 ? 'border-blue-600 text-blue-700 dark:text-blue-400'
@@ -887,7 +899,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
             type="button"
             role="tab"
             aria-selected={activeTab === 'summary'}
-            onClick={() => onSelectTab('summary')}
+            onClick={() => handleMobileTabSelect('summary')}
             className={`h-10 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
               activeTab === 'summary'
                 ? 'border-blue-600 text-blue-700 dark:text-blue-400'

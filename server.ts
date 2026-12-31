@@ -7,7 +7,34 @@ dotenv.config();
 const app = express();
 const PORT = process.env.NODE_ENV === 'production' ? (process.env.PORT || 3000) : 3001;
 
-app.use(express.json({ limit: '10mb' }));
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+app.use(express.json({ limit: '64kb' }));
+app.use(
+  (
+    err: { status?: number; type?: string } | undefined,
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (!err) return next();
+    if (err.type === 'entity.too.large' || err.status === 413) {
+      return res.status(413).json({ error: 'Ukuran permintaan melebihi batas maksimal (64 KB).' });
+    }
+    if (err.type === 'entity.parse.failed' || err.status === 400) {
+      return res.status(400).json({ error: 'Format JSON permintaan tidak valid.' });
+    }
+    return next(err);
+  }
+);
 app.use(express.static(path.join(process.cwd(), 'dist')));
 
 interface RateLimitEntry {
@@ -38,6 +65,8 @@ interface ChatAction {
 }
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
+const MAX_RATE_LIMIT_KEYS = 5_000;
+const MAX_CHAT_MESSAGE_LEN = 2_000;
 const userRateLimits = new Map<string, RateLimitEntry>();
 
 function pruneExpiredRateLimits(now: number): void {
@@ -46,17 +75,23 @@ function pruneExpiredRateLimits(now: number): void {
       userRateLimits.delete(key);
     }
   }
+  while (userRateLimits.size >= MAX_RATE_LIMIT_KEYS) {
+    const oldestKey = userRateLimits.keys().next().value;
+    if (oldestKey === undefined) break;
+    userRateLimits.delete(oldestKey);
+  }
 }
 
 setInterval(() => pruneExpiredRateLimits(Date.now()), 5 * 60_000).unref();
 
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, message, userId } = req.body || {};
-    const uid = String(userId || req.ip || 'anon');
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const { messages, message } = body as { messages?: unknown; message?: unknown };
+    const uid = String(req.ip || req.socket?.remoteAddress || 'anon');
     const now = Date.now();
 
-    if (userRateLimits.size > 500) {
+    if (userRateLimits.size >= 500) {
       pruneExpiredRateLimits(now);
     }
 
@@ -72,12 +107,19 @@ app.post('/api/chat', async (req, res) => {
     }
     limit.count++;
 
-    const lastMessage =
-      typeof message === 'string' && message.trim()
-        ? message.toLowerCase()
-        : Array.isArray(messages) && messages.length > 0
-          ? String(messages[messages.length - 1].content || '').toLowerCase()
-          : '';
+    let rawMessage = '';
+    if (typeof message === 'string' && message.trim()) {
+      rawMessage = message;
+    } else if (Array.isArray(messages) && messages.length > 0) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const entry = messages[i];
+        if (entry && typeof entry === 'object' && typeof (entry as { content?: unknown }).content === 'string') {
+          rawMessage = (entry as { content: string }).content;
+          break;
+        }
+      }
+    }
+    const lastMessage = rawMessage.slice(0, MAX_CHAT_MESSAGE_LEN).toLowerCase();
 
     let text = '';
     let actions: ChatAction[] = [];

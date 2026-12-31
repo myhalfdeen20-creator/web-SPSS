@@ -3,6 +3,7 @@ import type {
   AnalysisResults,
   ChatAction,
   DataRow,
+  HedonikReportFormat,
   ProjectSnapshot,
   StatisticalMethod,
   TargetConfig,
@@ -20,6 +21,7 @@ import {
   getDefaultTargetForSampleCount,
   getDefaultVarDefsForMode,
   inspectSensoryDataQuality,
+  isAuxiliaryRowKey,
   remapPreferencesOnRename,
 } from './data/presets';
 import { parseTargetString, runFullAnalysis } from './stats/statistics';
@@ -47,9 +49,11 @@ import {
   TargetModal,
   ToastContainer,
   VariableManagerModal,
+  isSupportedSpreadsheetFile,
   type DialogState,
 } from './components/Modals';
 import { ChatbotWidget } from './components/ChatbotWidget';
+import { MAX_PROJECT_JSON_BYTES, sanitizeProjectSnapshot } from './utils/projectValidation';
 
 const STORAGE_KEY = 'webspss_v4_state';
 const THEME_KEY = 'webspss_v4_theme';
@@ -65,42 +69,16 @@ interface UndoEntry {
   testMode: TestMode;
   targetConfig: TargetConfig;
   panelDate: string;
+  hedonikReportFormat: HedonikReportFormat;
+  priceRangeLabel: string;
 }
 
 function createInitialState(): ProjectSnapshot {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ProjectSnapshot>;
-      if (
-        parsed &&
-        Array.isArray(parsed.dataRows) &&
-        parsed.dataRows.length > 0 &&
-        Array.isArray(parsed.activeVariables) &&
-        parsed.activeVariables.length > 0 &&
-        parsed.variableDefs
-      ) {
-        const k = Math.min(5, Math.max(1, Number(parsed.numSamples) || 4));
-        const mode: TestMode = parsed.testMode === 'deskriptif' ? 'deskriptif' : 'hedonik';
-        const cols = generateColumns(k, parsed.activeVariables, parsed.variableDefs);
-        return {
-          projectName: typeof parsed.projectName === 'string' ? parsed.projectName : 'Evaluasi Sensorik R&D',
-          panelDate: typeof parsed.panelDate === 'string' ? parsed.panelDate : undefined,
-          numSamples: k,
-          sampleNames:
-            Array.isArray(parsed.sampleNames) && parsed.sampleNames.length >= k
-              ? parsed.sampleNames.slice(0, k)
-              : ['A', 'B', 'C', 'D', 'E'].slice(0, k).map((l) => `Sampel ${l}`),
-          dataColumns: cols,
-          dataRows: parsed.dataRows,
-          variableDefs: parsed.variableDefs,
-          activeVariables: parsed.activeVariables,
-          testMode: mode,
-          statisticalMethod:
-            parsed.statisticalMethod === 'auto_fallback' ? 'auto_fallback' : 'anova_duncan',
-          targetConfig: parsed.targetConfig || getDefaultTargetForSampleCount(k),
-        };
-      }
+      const sanitized = sanitizeProjectSnapshot(JSON.parse(raw), 'Evaluasi Sensorik R&D');
+      if (sanitized) return sanitized;
     }
   } catch {
     // Fallback to clean default preset
@@ -119,6 +97,7 @@ function createInitialState(): ProjectSnapshot {
     activeVariables: activeVars,
     testMode: 'hedonik',
     statisticalMethod: 'anova_duncan',
+    hedonikReportFormat: 'standard',
     targetConfig: preset.targetConfig,
   };
 }
@@ -134,6 +113,10 @@ export function App() {
   const [statisticalMethod, setStatisticalMethod] = useState<StatisticalMethod>(
     initial.statisticalMethod || 'anova_duncan'
   );
+  const [hedonikReportFormat, setHedonikReportFormat] = useState<HedonikReportFormat>(
+    initial.hedonikReportFormat || 'standard'
+  );
+  const [priceRangeLabel, setPriceRangeLabel] = useState<string>(initial.priceRangeLabel || '');
   const [variableDefs, setVariableDefs] = useState<VariableDefs>(initial.variableDefs);
   const [activeVariables, setActiveVariables] = useState<string[]>(initial.activeVariables);
   const [dataRows, setDataRows] = useState<DataRow[]>(initial.dataRows);
@@ -184,6 +167,9 @@ export function App() {
   const [varModalOpen, setVarModalOpen] = useState(false);
   const [targetModalOpen, setTargetModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [pendingImportFile, setPendingImportFile] = useState<File | null>(null);
+  const [isGlobalDragging, setIsGlobalDragging] = useState(false);
+  const globalDragDepthRef = useRef(0);
   const [exportModal, setExportModal] = useState<{
     open: boolean;
     kind: 'full_excel' | 'summary_excel' | 'lhp_docx' | 'csv' | 'json';
@@ -225,6 +211,8 @@ export function App() {
           activeVariables,
           testMode,
           statisticalMethod,
+          hedonikReportFormat,
+          priceRangeLabel: priceRangeLabel || undefined,
           targetConfig,
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
@@ -244,6 +232,8 @@ export function App() {
     activeVariables,
     testMode,
     statisticalMethod,
+    hedonikReportFormat,
+    priceRangeLabel,
     targetConfig,
   ]);
 
@@ -269,10 +259,23 @@ export function App() {
         baselines: [...targetConfig.baselines],
       },
       panelDate,
+      hedonikReportFormat,
+      priceRangeLabel,
     };
     setUndoStack((prev) => [...prev.slice(-(MAX_UNDO - 1)), entry]);
     setRedoStack([]);
-  }, [dataRows, sampleNames, numSamples, activeVariables, variableDefs, testMode, targetConfig, panelDate]);
+  }, [
+    dataRows,
+    sampleNames,
+    numSamples,
+    activeVariables,
+    variableDefs,
+    testMode,
+    targetConfig,
+    panelDate,
+    hedonikReportFormat,
+    priceRangeLabel,
+  ]);
 
   const markStale = useCallback(() => {
     if (analysisResults) setIsAnalysisStale(true);
@@ -294,6 +297,8 @@ export function App() {
         baselines: [...targetConfig.baselines],
       },
       panelDate,
+      hedonikReportFormat,
+      priceRangeLabel,
     };
     setRedoStack((r) => [...r, currentEntry]);
     setUndoStack((u) => u.slice(0, -1));
@@ -305,8 +310,23 @@ export function App() {
     setTestMode(prevEntry.testMode);
     setTargetConfig(prevEntry.targetConfig);
     setPanelDate(prevEntry.panelDate);
+    setHedonikReportFormat(prevEntry.hedonikReportFormat);
+    setPriceRangeLabel(prevEntry.priceRangeLabel);
     markStale();
-  }, [undoStack, dataRows, sampleNames, numSamples, activeVariables, variableDefs, testMode, targetConfig, panelDate, markStale]);
+  }, [
+    undoStack,
+    dataRows,
+    sampleNames,
+    numSamples,
+    activeVariables,
+    variableDefs,
+    testMode,
+    targetConfig,
+    panelDate,
+    hedonikReportFormat,
+    priceRangeLabel,
+    markStale,
+  ]);
 
   const handleRedo = useCallback(() => {
     if (redoStack.length === 0) return;
@@ -324,6 +344,8 @@ export function App() {
         baselines: [...targetConfig.baselines],
       },
       panelDate,
+      hedonikReportFormat,
+      priceRangeLabel,
     };
     setUndoStack((u) => [...u, currentEntry]);
     setRedoStack((r) => r.slice(0, -1));
@@ -335,8 +357,23 @@ export function App() {
     setTestMode(nextEntry.testMode);
     setTargetConfig(nextEntry.targetConfig);
     setPanelDate(nextEntry.panelDate);
+    setHedonikReportFormat(nextEntry.hedonikReportFormat);
+    setPriceRangeLabel(nextEntry.priceRangeLabel);
     markStale();
-  }, [redoStack, dataRows, sampleNames, numSamples, activeVariables, variableDefs, testMode, targetConfig, panelDate, markStale]);
+  }, [
+    redoStack,
+    dataRows,
+    sampleNames,
+    numSamples,
+    activeVariables,
+    variableDefs,
+    testMode,
+    targetConfig,
+    panelDate,
+    hedonikReportFormat,
+    priceRangeLabel,
+    markStale,
+  ]);
 
   // Drag resizer for Desktop right panel (Output top / Summary bottom)
   useEffect(() => {
@@ -477,6 +514,10 @@ export function App() {
         const commentCol = s === 1 ? 'KOMENTAR' : `KOMENTAR${s}`;
         nextRow[commentCol] = row[commentCol] ?? '';
       }
+      // Preserve auxiliary imported columns (HARGA*, __CMT_*)
+      Object.keys(row).forEach((k) => {
+        if (isAuxiliaryRowKey(k)) nextRow[k] = row[k];
+      });
       return nextRow;
     });
 
@@ -543,6 +584,10 @@ export function App() {
           const commentCol = s === 1 ? 'KOMENTAR' : `KOMENTAR${s}`;
           nextRow[commentCol] = row[commentCol] ?? '';
         }
+        // Preserve auxiliary imported columns (HARGA*, __CMT_*)
+        Object.keys(row).forEach((k) => {
+          if (isAuxiliaryRowKey(k)) nextRow[k] = row[k];
+        });
         return nextRow;
       });
       setActiveVariables(nextActive);
@@ -603,20 +648,33 @@ export function App() {
   const handleImportDataset = useCallback(
     (dataset: ImportedDataset) => {
       pushUndoSnapshot();
+      const nextFormat: HedonikReportFormat =
+        dataset.detectedMode === 'hedonik' && dataset.recommendedHedonikFormat === 'panel_komersial'
+          ? 'panel_komersial'
+          : 'standard';
       setTestMode(dataset.detectedMode);
       setNumSamples(dataset.numSamples);
       setSampleNames(dataset.sampleNames);
       setActiveVariables(dataset.activeVariables);
       setVariableDefs(dataset.variableDefs);
       setDataRows(dataset.dataRows);
+      setHedonikReportFormat(nextFormat);
+      setPriceRangeLabel(dataset.priceRangeLabel || '');
       if (dataset.panelDate) setPanelDate(dataset.panelDate);
-      setTargetConfig(getDefaultTargetForSampleCount(dataset.numSamples));
+      const baseTarget = getDefaultTargetForSampleCount(dataset.numSamples);
+      setTargetConfig(
+        nextFormat === 'panel_komersial' ? { ...baseTarget, enabled: false } : baseTarget
+      );
       setAnalysisResults(null);
       setSummaryGenerated(false);
       setIsAnalysisStale(false);
       setActiveTab('data');
+      const formatNote =
+        nextFormat === 'panel_komersial'
+          ? ` · Format Laporan: Panel Komersial (T2B ≥ 75% & Somers' d)${dataset.hasPriceData ? ' + Persepsi Harga' : ''}`
+          : '';
       addToast(
-        `Berhasil impor ${dataset.dataRows.length} panelis, ${dataset.numSamples} sampel, dan ${dataset.activeVariables.length} variabel (${dataset.isMsForms ? 'MS Forms' : dataset.detectedLayout}).`,
+        `Berhasil impor ${dataset.dataRows.length} panelis, ${dataset.numSamples} sampel, dan ${dataset.activeVariables.length} variabel (${dataset.isMsForms ? 'MS Forms' : dataset.detectedLayout})${formatNote}.`,
         'success'
       );
     },
@@ -626,32 +684,53 @@ export function App() {
   const handleLoadProjectFile = useCallback(
     async (file: File) => {
       try {
+        if (file.size > MAX_PROJECT_JSON_BYTES) {
+          throw new Error('Ukuran file proyek JSON melebihi batas maksimal 10 MB.');
+        }
         const text = await file.text();
-        const parsed = JSON.parse(text) as Partial<ProjectSnapshot>;
-        if (!Array.isArray(parsed.dataRows) || !Array.isArray(parsed.activeVariables) || !parsed.variableDefs) {
-          throw new Error('Format file JSON WebSPSS tidak valid.');
+        const fallbackName = file.name.replace(/\.json$/i, '') || 'Proyek WebSPSS';
+        const sanitized = sanitizeProjectSnapshot(JSON.parse(text), fallbackName);
+        if (!sanitized) {
+          throw new Error('Format file JSON WebSPSS tidak valid atau tidak memiliki data panelis.');
         }
         pushUndoSnapshot();
-        const k = Math.min(5, Math.max(1, Number(parsed.numSamples) || 4));
-        setProjectName(parsed.projectName || file.name.replace(/\.json$/i, ''));
-        setPanelDate(typeof parsed.panelDate === 'string' ? parsed.panelDate : '');
-        setNumSamples(k);
-        setSampleNames(parsed.sampleNames?.slice(0, k) || ['A', 'B', 'C', 'D', 'E'].slice(0, k).map((l) => `Sampel ${l}`));
-        setTestMode(parsed.testMode === 'deskriptif' ? 'deskriptif' : 'hedonik');
-        setStatisticalMethod(parsed.statisticalMethod === 'auto_fallback' ? 'auto_fallback' : 'anova_duncan');
-        setVariableDefs(parsed.variableDefs);
-        setActiveVariables(parsed.activeVariables);
-        setDataRows(parsed.dataRows);
-        setTargetConfig(parsed.targetConfig || getDefaultTargetForSampleCount(k));
+        setProjectName(sanitized.projectName);
+        setPanelDate(sanitized.panelDate || '');
+        setNumSamples(sanitized.numSamples);
+        setSampleNames(sanitized.sampleNames);
+        setTestMode(sanitized.testMode);
+        setStatisticalMethod(sanitized.statisticalMethod || 'anova_duncan');
+        setHedonikReportFormat(sanitized.hedonikReportFormat || 'standard');
+        setPriceRangeLabel(sanitized.priceRangeLabel || '');
+        setVariableDefs(sanitized.variableDefs);
+        setActiveVariables(sanitized.activeVariables);
+        setDataRows(sanitized.dataRows);
+        setTargetConfig(sanitized.targetConfig);
         setAnalysisResults(null);
         setSummaryGenerated(false);
         setIsAnalysisStale(false);
-        addToast(`Proyek "${parsed.projectName || file.name}" dimuat.`, 'success');
+        addToast(`Proyek "${sanitized.projectName}" dimuat.`, 'success');
       } catch (err) {
         addToast(err instanceof Error ? err.message : 'Gagal memuat proyek.', 'error');
       }
     },
     [pushUndoSnapshot, addToast]
+  );
+
+  const handleChangeHedonikReportFormat = useCallback(
+    (nextFormat: HedonikReportFormat) => {
+      setHedonikReportFormat(nextFormat);
+      setAnalysisResults((prev) =>
+        prev ? { ...prev, hedonikReportFormat: nextFormat } : prev
+      );
+      addToast(
+        nextFormat === 'panel_komersial'
+          ? "Format Laporan Hedonik: Panel Komersial (T2B ≥ 75% & Somers' d)."
+          : 'Format Laporan Hedonik: Standar (ANOVA & Duncan).',
+        'info'
+      );
+    },
+    [addToast]
   );
 
   const handleChangeStatisticalMethod = useCallback(
@@ -704,6 +783,9 @@ export function App() {
         isGold,
         statisticalMethod,
         panelDate: panelDate || undefined,
+        hedonikReportFormat,
+        t2bAcceptanceThreshold: 75,
+        priceRangeLabel: priceRangeLabel || undefined,
       });
       setAnalysisResults(results);
       setLastIsGold(isGold);
@@ -740,6 +822,8 @@ export function App() {
       targetConfig,
       statisticalMethod,
       panelDate,
+      hedonikReportFormat,
+      priceRangeLabel,
       addToast,
     ]
   );
@@ -819,6 +903,8 @@ export function App() {
               activeVariables,
               testMode,
               statisticalMethod,
+              hedonikReportFormat,
+              priceRangeLabel: priceRangeLabel || undefined,
               targetConfig,
             },
             fileName
@@ -838,6 +924,8 @@ export function App() {
       panelDate,
       testMode,
       statisticalMethod,
+      hedonikReportFormat,
+      priceRangeLabel,
       numSamples,
       sampleNames,
       variableDefs,
@@ -918,14 +1006,91 @@ export function App() {
     ]
   );
 
+  const handleWorkspaceDragEnter = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      globalDragDepthRef.current += 1;
+      if (!importModalOpen) {
+        setIsGlobalDragging(true);
+      }
+    },
+    [importModalOpen]
+  );
+
+  const handleWorkspaceDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+      if (!importModalOpen && !isGlobalDragging) {
+        setIsGlobalDragging(true);
+      }
+    },
+    [importModalOpen, isGlobalDragging]
+  );
+
+  const handleWorkspaceDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    globalDragDepthRef.current = Math.max(0, globalDragDepthRef.current - 1);
+    if (globalDragDepthRef.current === 0) {
+      setIsGlobalDragging(false);
+    }
+  }, []);
+
+  const handleWorkspaceDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      globalDragDepthRef.current = 0;
+      setIsGlobalDragging(false);
+      const droppedFile = e.dataTransfer?.files?.[0];
+      if (!droppedFile) return;
+
+      if (/\.json$/i.test(droppedFile.name)) {
+        void handleLoadProjectFile(droppedFile);
+        return;
+      }
+      if (isSupportedSpreadsheetFile(droppedFile.name)) {
+        setPendingImportFile(droppedFile);
+        setImportModalOpen(true);
+        return;
+      }
+      addToast(
+        'Format file tidak didukung. Seret file Excel (.xlsx, .xls, .csv) atau proyek WebSPSS (.json).',
+        'error'
+      );
+    },
+    [handleLoadProjectFile, addToast]
+  );
+
   return (
     <div
+      onDragEnter={handleWorkspaceDragEnter}
+      onDragOver={handleWorkspaceDragOver}
+      onDragLeave={handleWorkspaceDragLeave}
+      onDrop={handleWorkspaceDrop}
       className={
         layoutMode === 'tabs'
-          ? 'h-dvh flex flex-col lg:flex-row bg-[#f3f5f9] dark:bg-[#080c14] text-slate-900 dark:text-slate-100 overflow-hidden'
-          : 'min-h-screen lg:h-screen flex flex-col lg:flex-row bg-[#f3f5f9] dark:bg-[#080c14] text-slate-900 dark:text-slate-100 lg:overflow-hidden'
+          ? 'relative h-dvh flex flex-col lg:flex-row bg-[#f3f5f9] dark:bg-[#080c14] text-slate-900 dark:text-slate-100 overflow-hidden'
+          : 'relative min-h-screen lg:h-screen flex flex-col lg:flex-row bg-[#f3f5f9] dark:bg-[#080c14] text-slate-900 dark:text-slate-100 lg:overflow-hidden'
       }
     >
+      {isGlobalDragging && !importModalOpen && (
+        <div className="pointer-events-none fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl border-2 border-dashed border-blue-400 bg-white/95 dark:bg-slate-900/95 px-6 py-8 text-center shadow-2xl space-y-2">
+            <div className="text-base font-bold text-slate-900 dark:text-white">
+              Lepaskan File untuk Import ke WebSPSS
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Mendukung Excel (.xlsx / .xls / .ods), CSV / MS Forms, atau proyek tersimpan (.json)
+            </p>
+          </div>
+        </div>
+      )}
       <WorkspaceSidebar
         projectName={projectName}
         onProjectNameChange={setProjectName}
@@ -1045,10 +1210,12 @@ export function App() {
               <SummaryViewer
                 projectName={projectName}
                 results={analysisResults}
+                dataRows={dataRows}
                 summaryGenerated={summaryGenerated}
                 isStale={isAnalysisStale}
                 isDark={isDark}
                 isFullWidth={true}
+                onChangeHedonikReportFormat={handleChangeHedonikReportFormat}
                 onGenerateSummary={handleGenerateSummary}
                 onExportSummaryExcel={() => {
                   if (analysisResults) {
@@ -1163,9 +1330,11 @@ export function App() {
               <SummaryViewer
                 projectName={projectName}
                 results={analysisResults}
+                dataRows={dataRows}
                 summaryGenerated={summaryGenerated}
                 isStale={isAnalysisStale}
                 isDark={isDark}
+                onChangeHedonikReportFormat={handleChangeHedonikReportFormat}
                 onGenerateSummary={handleGenerateSummary}
                 onExportSummaryExcel={() => {
                   if (analysisResults) {
@@ -1211,9 +1380,14 @@ export function App() {
 
       <ImportExcelModal
         open={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
+        onClose={() => {
+          setImportModalOpen(false);
+          setPendingImportFile(null);
+        }}
         currentMode={testMode}
         onImportDataset={handleImportDataset}
+        initialFile={pendingImportFile}
+        onInitialFileConsumed={() => setPendingImportFile(null)}
       />
 
       <ExportModal

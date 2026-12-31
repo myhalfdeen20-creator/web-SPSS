@@ -170,6 +170,7 @@ export function drawSpiderChartOnCanvas(
   // Fallback to Grouped Horizontal Bar Chart when < 3 attributes
   if (n < 3) {
     drawHorizontalBarFallback(ctx, logicalWidth, logicalHeight, labels, series, maxVal, {
+      bg,
       textPrimary,
       textMuted,
       gridStroke,
@@ -442,7 +443,7 @@ function drawHorizontalBarFallback(
   labels: string[],
   series: SeriesDef[],
   maxVal: number,
-  colors: { textPrimary: string; textMuted: string; gridStroke: string; titleText?: string }
+  colors: { bg: string; textPrimary: string; textMuted: string; gridStroke: string; titleText?: string }
 ): void {
   if (colors.titleText) {
     ctx.fillStyle = colors.textPrimary;
@@ -451,7 +452,7 @@ function drawHorizontalBarFallback(
     ctx.textBaseline = 'top';
     ctx.fillText(colors.titleText, width / 2, 12);
   }
-  drawLegend(ctx, width, colors.titleText ? 42 : 18, series, colors.textPrimary, false, '#ffffff', colors.gridStroke);
+  drawLegend(ctx, width, colors.titleText ? 42 : 18, series, colors.textPrimary, false, colors.bg, colors.gridStroke);
   const padLeft = 145;
   const padRight = 40;
   const padTop = colors.titleText ? 68 : 48;

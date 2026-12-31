@@ -96,12 +96,26 @@ export function getSampleCommentCol(sampleIndex1Based: number): string {
   return sampleIndex1Based === 1 ? 'KOMENTAR' : `KOMENTAR${sampleIndex1Based}`;
 }
 
+export function getSamplePriceCol(sampleIndex1Based: number): string {
+  return sampleIndex1Based === 1 ? 'HARGA' : `HARGA${sampleIndex1Based}`;
+}
+
+export function getStructuredCommentCol(field: string, sampleIndex1Based: number): string {
+  const sf = sampleIndex1Based === 1 ? '' : String(sampleIndex1Based);
+  return `__CMT_${field}${sf}`;
+}
+
+export function isAuxiliaryRowKey(colName: string): boolean {
+  const t = String(colName ?? '').trim();
+  return /^HARGA\d*$/i.test(t) || /^__CMT_/i.test(t);
+}
+
 export function isSampleCommentCol(colName: string): boolean {
   return /^KOMENTAR\d*$/i.test(String(colName ?? '').trim());
 }
 
 export function isTextColumn(colName: string): boolean {
-  return TEXT_COLUMNS.has(colName) || isSampleCommentCol(colName);
+  return TEXT_COLUMNS.has(colName) || isSampleCommentCol(colName) || /^__CMT_/i.test(colName);
 }
 
 /**

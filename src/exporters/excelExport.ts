@@ -1,22 +1,33 @@
 import ExcelJS from 'exceljs';
 import type { AnalysisResults, DataRow, ProjectSnapshot, TestMode } from '../types';
 import {
-  buildBaselineAwareActionPlan,
-  buildBtRthDuncanNarrative,
-  buildComparisonMatrix,
+  analyzeQualitativeComments,
+  buildPlainActionPlan,
+  buildPlainAnovaSummary,
+  buildPlainComparisonMatrix,
+  buildPlainConclusionPoints,
+  buildPlainDuncanSummary,
+  buildPlainQcSummary,
+  buildPlainRankingNarrative,
+  buildPlainSpiderSampleBlocks,
+  buildSampleStatusSummaryRows,
   buildStructuredConclusion,
+  fmtId,
+  fmtPctId,
+  formatDuncanKeteranganWithT2B,
   formatPValue,
   formatStat,
   getAnovaSignificantAttributes,
   getBorderlineInfo,
   getDuncanDiffNote,
-  getDuncanRowKeterangan,
+  getPrimarySigInfo,
   getSampleRoles,
 } from '../reports/narrativeEngine';
 import { arithmeticMean, computeDuncanSubsetSig, convertDuncanToSubset, stdDev } from '../stats/statistics';
 import { getTCritical } from '../stats/distributions';
 import { getSampleData } from '../data/presets';
 import { renderSpiderChartToDataUrl } from '../utils/spiderChart';
+import { buildHedonikPanelReport, SOMERS_STRENGTH_LEGEND } from '../reports/hedonikPanelReport';
 
 const HEADER_FILL: ExcelJS.Fill = {
   type: 'pattern',
@@ -40,6 +51,12 @@ const FAIL_FILL: ExcelJS.Fill = {
   type: 'pattern',
   pattern: 'solid',
   fgColor: { argb: 'FFFEE2E2' },
+};
+
+const WARN_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFFEF3C7' },
 };
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
@@ -657,24 +674,106 @@ export function buildSummaryWorkbook(
   const modeLabel = results.analysisMode === 'hedonik' ? 'Uji Hedonik' : 'Uji Deskriptif';
   const modeUpper = modeLabel.toUpperCase();
 
+  const qualAnalysis = analyzeQualitativeComments(results, dataRows);
+
   // ========== 1-SAMPLE SUMMARY WORKBOOK (QC WITH TARGET OR PURE DESCRIPTIVE) ==========
   if (results.isQC && results.qcResults) {
-    const conc = buildStructuredConclusion(results);
+    const plainQc = buildPlainQcSummary(results);
     const ws1 = wb.addWorksheet('1. Ringkasan Eksekutif');
     ws1.addRow([
       results.targetEnabled
-        ? `Executive Summary QC — ${projectName || 'Proyek WebSPSS'}`
-        : `Executive Summary Profil Sensori — ${projectName || 'Proyek WebSPSS'}`,
-    ]).font = { bold: true, size: 14 };
-    ws1.addRow([`Tanggal: ${displayDate} | Panelis: ${results.nPanelists} | Mode: ${results.analysisMode.toUpperCase()}`]).font = { italic: true, size: 10 };
-    ws1.addRow(['Target', results.targetEnabled && results.qcTargetVal !== undefined ? `≥ ${results.qcTargetVal.toFixed(2)}` : '']);
+        ? `Ringkasan Evaluasi QC — ${projectName || 'Proyek WebSPSS'}`
+        : `Ringkasan Profil Sensori — ${projectName || 'Proyek WebSPSS'}`,
+    ]).font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+    ws1.addRow([`Tanggal: ${displayDate} | Panelis: ${results.nPanelists} | Mode: ${modeLabel}`]).font = {
+      italic: true,
+      size: 10,
+      color: { argb: 'FF475569' },
+    };
+    ws1.addRow([
+      'Target',
+      results.targetEnabled && results.qcTargetVal !== undefined ? `≥ ${fmtId(results.qcTargetVal)}` : '',
+    ]);
     ws1.addRow([]);
-    ws1.addRow([conc.headline]).font = { bold: true, size: 11 };
-    conc.paragraphs.forEach((p) => ws1.addRow([p]));
+
+    const introRow = ws1.addRow([plainQc.introParagraph]);
+    introRow.getCell(1).alignment = { wrapText: true, vertical: 'top' };
     ws1.addRow([]);
-    ws1.addRow(['Rekomendasi Utama']).font = { bold: true, size: 11 };
-    conc.recommendations.forEach((r, i) => ws1.addRow([`${i + 1}. ${r}`]));
-    ws1.getColumn(1).width = 100;
+
+    // Tabel Ringkasan Status per Sampel
+    ws1.addRow([
+      results.targetEnabled
+        ? 'Ringkasan Status Pencapaian Target QC'
+        : 'Ringkasan Profil Kualitas Sensori',
+    ]).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+    styleHeaderRow(
+      ws1.addRow([
+        'Produk / Sampel',
+        results.targetEnabled ? 'Status vs Target' : 'Profil Keseluruhan',
+        'Keunggulan Utama',
+        results.targetEnabled ? 'Kelemahan / Perlu Perbaikan' : 'Catatan / Area Perbaikan',
+      ])
+    );
+    const allQcPass = results.qcResults.every((r) => r.passedTarget);
+    const statusRow = ws1.addRow([
+      results.sampleNames[0] || 'Sampel',
+      plainQc.statusText,
+      plainQc.strengthText,
+      plainQc.weaknessText,
+    ]);
+    styleDataRow(statusRow, [2]);
+    statusRow.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+    statusRow.getCell(2).fill = results.targetEnabled
+      ? allQcPass
+        ? PASS_FILL
+        : FAIL_FILL
+      : SUBHEADER_FILL;
+    statusRow.getCell(2).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+    ws1.addRow([]);
+
+    // Tabel Ringkasan Komentar Kualitatif Panelis (bila tersedia)
+    if (qualAnalysis.hasComments && qualAnalysis.themes.length > 0) {
+      ws1.addRow([
+        `Ringkasan Komentar Kualitatif Panelis (n = ${qualAnalysis.totalPanelists})`,
+      ]).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+      styleHeaderRow(
+        ws1.addRow([
+          'Tema Komentar Panelis',
+          'Frekuensi Sebutan',
+          'Temuan Positif',
+          'Catatan Perbaikan / Kritik Panelis',
+        ])
+      );
+      qualAnalysis.themes.forEach((th) => {
+        const r = ws1.addRow([
+          th.theme,
+          `${th.panelistCount}/${th.totalPanelists} panelis (${Math.round(th.pct)}%)`,
+          th.positiveSummary,
+          th.criticismSummary,
+        ]);
+        styleDataRow(r, [2]);
+        r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+      });
+      ws1.addRow([]);
+    }
+
+    // Kesimpulan
+    ws1.addRow(['KESIMPULAN']).font = { bold: true, size: 11, color: { argb: 'FF0F172A' } };
+    plainQc.conclusionPoints.forEach((pt, i) => {
+      const r = ws1.addRow([`${i + 1}. ${pt.label}: ${pt.text}`]);
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+    ws1.addRow([]);
+
+    // Tindak Lanjut
+    ws1.addRow(['TINDAK LANJUT']).font = { bold: true, size: 11, color: { argb: 'FF0F172A' } };
+    plainQc.actionPoints.forEach((pt, i) => {
+      const r = ws1.addRow([`${i + 1}. ${pt.label}: ${pt.text}`]);
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+
+    autoFitColumns(ws1, 18, 46);
+    ws1.getColumn(1).width = Math.max(ws1.getColumn(1).width || 38, 42);
     embedSpiderChart(wb, ws1, results, ws1.rowCount + 2);
 
     if (results.targetEnabled) {
@@ -687,7 +786,7 @@ export function buildSummaryWorkbook(
           Number(item.target.toFixed(2)),
           Number(item.deviation.toFixed(2)),
           formatPValue(item.pValue),
-          `${item.t2bPct.toFixed(1)}%`,
+          fmtPctId(item.t2bPct, 1),
           item.passedTarget ? 'LOLOS' : 'BELUM LOLOS',
         ]);
         styleDataRow(r, [2, 3, 4, 5, 6, 7]);
@@ -703,8 +802,8 @@ export function buildSummaryWorkbook(
           item.n,
           Number(item.mean.toFixed(2)),
           Number(item.stdDev.toFixed(2)),
-          `[${item.ciLower.toFixed(2)}, ${item.ciUpper.toFixed(2)}]`,
-          `${item.t2bPct.toFixed(1)}%`,
+          `[${fmtId(item.ciLower)}, ${fmtId(item.ciUpper)}]`,
+          fmtPctId(item.t2bPct, 1),
         ]);
         styleDataRow(r, [2, 3, 4, 5, 6]);
       });
@@ -737,8 +836,340 @@ export function buildSummaryWorkbook(
 
   // ==================== TAB 1: SUMMARY REPORT ====================
   const wsSum = wb.addWorksheet(makeSafeSheetName('SUMMARY REPORT', usedSheetNames));
-  const sumTitle = wsSum.addRow([`HASIL ANALISIS ${modeUpper}`]);
-  sumTitle.font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+  const isPanelKomersial =
+    results.analysisMode === 'hedonik' &&
+    !results.isQC &&
+    results.hedonikReportFormat === 'panel_komersial' &&
+    results.t2bTables.length > 0;
+
+  if (isPanelKomersial) {
+    const panelReport = buildHedonikPanelReport(results, dataRows);
+    const threshold = panelReport.acceptanceThreshold;
+
+    const titleRow = wsSum.addRow([
+      `PANEL TEST HEDONIK — ${(projectName || 'PROYEK WEBSPSS').toUpperCase()}`,
+    ]);
+    titleRow.font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+
+    [
+      ['Produk', projectName || 'Proyek WebSPSS'],
+      ['Tanggal', displayDate],
+      ['Jumlah Panelis', `${results.nPanelists} Panelis`],
+      ['Acceptance Level T2B', `≥ ${threshold}% (Skor ${results.scale.threshold}–${results.scale.points})`],
+    ].forEach(([label, val]) => {
+      const r = wsSum.addRow([label, val]);
+      r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF334155' } };
+      r.getCell(2).font = { size: 10, color: { argb: 'FF0F172A' } };
+    });
+
+    wsSum.addRow([]);
+    wsSum.addRow(['Kode Sampel & Deskripsi (isi manual bila diperlukan):']).font = {
+      bold: true,
+      size: 10,
+      color: { argb: 'FF1E293B' },
+    };
+    styleHeaderRow(wsSum.addRow(['Kode Sampel', 'Deskripsi Produk (Manual)']));
+    results.sampleNames.forEach((sName) => {
+      const r = wsSum.addRow([sName, '']);
+      styleDataRow(r, []);
+      r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+    });
+
+    wsSum.addRow([]);
+    wsSum.addRow(['A. UJI HEDONIK']).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+    wsSum.addRow([
+      'Tabel 1. Tabel Silang T2B Atribut, Overall Liking, Recommendation dan Purchase Intent',
+    ]).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+
+    panelReport.t2bTables.forEach((tbl) => {
+      const targetHeaders = tbl.targetAttrs.map((t) =>
+        t.key === 'overall'
+          ? 'Overall Liking'
+          : t.key === 'recommended'
+            ? 'Recommend'
+            : t.key === 'purchase_intent'
+              ? 'Purchase Intent'
+              : t.label
+      );
+      styleHeaderRow(wsSum.addRow([tbl.sampleName, ...targetHeaders]));
+      tbl.rows.forEach((row) => {
+        const values = tbl.targetAttrs.map((t) => {
+          const pct = row.jointByTarget[t.key]?.pct ?? 0;
+          return Number((pct / 100).toFixed(4));
+        });
+        const r = wsSum.addRow([
+          row.sensoryKey === 'overall' ? 'Overall liking' : row.sensoryLabel,
+          ...values,
+        ]);
+        styleDataRow(r, Array.from({ length: tbl.targetAttrs.length }, (_, i) => i + 2));
+        if (row.sensoryKey === 'overall') {
+          r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+        }
+        tbl.targetAttrs.forEach((t, ti) => {
+          const cell = r.getCell(ti + 2);
+          cell.numFmt = '0.0%';
+          const pct = row.jointByTarget[t.key]?.pct ?? 0;
+          const passed = pct >= threshold - 1e-9;
+          cell.fill = passed ? PASS_FILL : FAIL_FILL;
+          cell.font = {
+            bold: true,
+            size: 10,
+            color: { argb: passed ? 'FF065F46' : 'FF991B1B' },
+          };
+        });
+      });
+      wsSum.addRow([]);
+    });
+
+    const t2bNote = wsSum.addRow([
+      `* Nilai berwarna hijau mencapai Acceptance Level (≥ ${threshold}%), sedangkan merah berada di bawah Acceptance Level (< ${threshold}%).`,
+    ]);
+    t2bNote.font = { italic: true, size: 9, color: { argb: 'FF475569' } };
+    wsSum.addRow([]);
+
+    // Keterangan Tabel 1
+    wsSum.addRow(['Keterangan Tabel 1:']).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+    panelReport.keteranganBySample.forEach((ket) => {
+      const sHead = wsSum.addRow([ket.sampleName]);
+      sHead.font = { bold: true, size: 10, color: { argb: 'FF1D4ED8' } };
+      ket.attributes.forEach((attr) => {
+        const aHead = wsSum.addRow([`• ${attr.attrLabel}`]);
+        aHead.font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+        const likeLine =
+          attr.likeBullets.length > 0
+            ? `   1. ${attr.likePct}% panelis menyukai (skor ${results.scale.threshold}–${results.scale.points}) karena: ${attr.likeBullets.join(' ')}`
+            : `   1. ${attr.likePct}% panelis menyukai atribut ini (skor ${results.scale.threshold}–${results.scale.points}).`;
+        const rl = wsSum.addRow([likeLine]);
+        rl.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+
+        const dislikeLine =
+          attr.dislikeCount === 0
+            ? `   2. 0% panelis tidak menyukai (tidak ada skor 1–2).`
+            : attr.dislikeBullets.length > 0
+              ? `   2. ${attr.dislikePct}% panelis tidak menyukai (skor 1–2) karena: ${attr.dislikeBullets.join(' ')}`
+              : `   2. ${attr.dislikePct}% panelis tidak menyukai atribut ini (skor 1–2).`;
+        const rd = wsSum.addRow([dislikeLine]);
+        rd.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+      });
+
+      const ovHead = wsSum.addRow(['• Overall liking']);
+      ovHead.font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+      const ovPos = wsSum.addRow([
+        `   Overall yang Paling Disukai: ${ket.overallMostLiked.length > 0 ? ket.overallMostLiked.join(' ') : 'Tidak ada catatan spesifik.'}`,
+      ]);
+      ovPos.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+      const ovNeg = wsSum.addRow([
+        `   Overall yang Tidak Disukai: ${ket.overallDisliked.length > 0 ? ket.overallDisliked.join(' ') : 'Tidak ada catatan ketidaksukaan spesifik.'}`,
+      ]);
+      ovNeg.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+      wsSum.addRow([]);
+    });
+
+    // Kesimpulan T2B
+    wsSum.addRow(['Kesimpulan T2B:']).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+    panelReport.kesimpulanT2B.forEach((sec, secIdx) => {
+      const sh = wsSum.addRow([`${secIdx + 1}. ${sec.attrLabel}`]);
+      sh.font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+      sec.items.forEach((item) => {
+        const ir = wsSum.addRow([`   ${item.letter}) ${item.text}`]);
+        ir.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+      });
+    });
+
+    wsSum.addRow([]);
+
+    // Tabel 2. Correlation with Somers' d (Symmetric)
+    wsSum.addRow(["Tabel 2. Correlation with Somers' d (Symmetric — Ordinal by Ordinal)"]).font = {
+      bold: true,
+      size: 11,
+      color: { argb: 'FF1E293B' },
+    };
+
+    panelReport.somersTables.forEach((st) => {
+      styleHeaderRow(wsSum.addRow([st.sampleName, ...st.targetAttrs.map((t) => t.label), 'Kesimpulan']));
+      st.rows.forEach((row) => {
+        const cellTexts = st.targetAttrs.map((t) => row.cells[t.key]?.text ?? '–');
+        const r = wsSum.addRow([
+          row.attrKey === 'overall' ? 'Overall liking' : row.attrLabel,
+          ...cellTexts,
+          row.conclusion,
+        ]);
+        styleDataRow(r, Array.from({ length: st.targetAttrs.length }, (_, i) => i + 2));
+        if (row.attrKey === 'overall') {
+          r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+        }
+        st.targetAttrs.forEach((t, ti) => {
+          const cObj = row.cells[t.key];
+          if (cObj && cObj.isSig) {
+            const cell = r.getCell(ti + 2);
+            cell.fill = PASS_FILL;
+            cell.font = { bold: true, size: 10, color: { argb: 'FF065F46' } };
+          }
+        });
+      });
+      wsSum.addRow([]);
+    });
+
+    const somersFoot = wsSum.addRow([
+      '* Signifikan pada α = 0,05 (p < 0,05); ns = tidak signifikan (p ≥ 0,05); – = diagonal / tidak terdefinisi.',
+    ]);
+    somersFoot.font = { italic: true, size: 9, color: { argb: 'FF475569' } };
+
+    wsSum.addRow(['Kategori Hubungan Somers\' d:']).font = { bold: true, size: 10, color: { argb: 'FF1E293B' } };
+    styleHeaderRow(wsSum.addRow(['Rentang Nilai |d| / Arah', 'Kategori Hubungan']));
+    SOMERS_STRENGTH_LEGEND.forEach((leg) => {
+      const lr = wsSum.addRow([leg.range, leg.category]);
+      styleDataRow(lr, [1]);
+    });
+
+    wsSum.addRow([]);
+
+    // EXECUTIVE SUMMARY (5 Poin)
+    wsSum.addRow(['EXECUTIVE SUMMARY']).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+    const es = panelReport.executiveSummary;
+    const es1 = wsSum.addRow([`1. ${es.point1Overall}`]);
+    es1.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+
+    wsSum.addRow(['2. Tingkat penerimaan tertinggi dan terendah masing-masing sampel berdasarkan T2B:']).font = {
+      bold: true,
+      size: 10,
+      color: { argb: 'FF0F172A' },
+    };
+    es.point2T2BHighlights.forEach((it) => {
+      const r = wsSum.addRow([`   ${it.letter}) ${it.sampleName}: ${it.text}`]);
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+
+    wsSum.addRow(["3. Faktor utama (driver) yang memengaruhi penerimaan produk berdasarkan Somers' d:"]).font = {
+      bold: true,
+      size: 10,
+      color: { argb: 'FF0F172A' },
+    };
+    es.point3SomersDrivers.forEach((it) => {
+      const r = wsSum.addRow([`   ${it.letter}) ${it.sampleName}: ${it.text}`]);
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+
+    wsSum.addRow(['4. Ringkasan alasan panelis yang memberikan nilai 1–3:']).font = {
+      bold: true,
+      size: 10,
+      color: { argb: 'FF0F172A' },
+    };
+    es.point4LowScoreReasons.forEach((it) => {
+      const r = wsSum.addRow([`   ${it.letter}) ${it.sampleName}: ${it.text}`]);
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+
+    wsSum.addRow(['5. Ringkasan saran perbaikan dari panelis:']).font = {
+      bold: true,
+      size: 10,
+      color: { argb: 'FF0F172A' },
+    };
+    es.point5Improvements.forEach((it) => {
+      const r = wsSum.addRow([`   ${it.letter}) ${it.sampleName}: ${it.text}`]);
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+
+    wsSum.addRow([]);
+
+    // B. UJI RANKING
+    wsSum.addRow(['B. UJI RANKING']).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+    wsSum.addRow(['Tabel 1. Uji Ranking Produk']).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+    if (results.preference.hasData && results.preference.ranking.length > 0) {
+      const rankHeaders = Array.from({ length: k }, (_, i) => `Ranking ${i + 1}`);
+      styleHeaderRow(wsSum.addRow(['Parameter', ...rankHeaders, 'Total']));
+      results.sampleNames.forEach((sName, si) => {
+        const prefItem = results.preference.ranking.find((it) => it.idx === si);
+        const counts = prefItem?.rankCounts || Array(k).fill(0);
+        const total = prefItem?.score ?? 0;
+        const isTop = results.preference.ranking[0]?.idx === si;
+        const r = wsSum.addRow([sName, ...counts, total]);
+        styleDataRow(r, Array.from({ length: k + 1 }, (_, i) => i + 2));
+        if (isTop) {
+          r.eachCell((cell) => {
+            cell.fill = PASS_FILL;
+            cell.font = { bold: true, size: 10, color: { argb: 'FF065F46' } };
+          });
+        }
+      });
+      const bordaWeights = Array.from({ length: k }, (_, i) => `Ranking ${i + 1} = ${k - i}`).join(', ');
+      const bNote = wsSum.addRow([`* Skor Total menggunakan pembobotan Borda (${bordaWeights}).`]);
+      bNote.font = { italic: true, size: 9, color: { argb: 'FF475569' } };
+    } else {
+      wsSum.addRow(['Belum ada data urutan preferensi pada kolom PREFERENSI.']).font = {
+        italic: true,
+        size: 10,
+        color: { argb: 'FF475569' },
+      };
+    }
+
+    wsSum.addRow([]);
+
+    // Optional Tabel 2. Persepsi Harga Jual Menu
+    if (results.pricePerception.hasData) {
+      const rangeSuffix = results.pricePerception.priceRangeLabel
+        ? ` (${results.pricePerception.priceRangeLabel})`
+        : '';
+      wsSum.addRow([`Tabel 2. Persepsi Harga Jual Menu${rangeSuffix}`]).font = {
+        bold: true,
+        size: 11,
+        color: { argb: 'FF1E293B' },
+      };
+      styleHeaderRow(wsSum.addRow(['Parameter', ...results.pricePerception.samples.map((s) => s.sampleName)]));
+      results.pricePerception.categories.forEach((cat, ci) => {
+        const vals = results.pricePerception.samples.map((s) => {
+          if (s.total === 0) return '–';
+          const cnt = s.counts[ci] ?? 0;
+          const pct = Math.round(s.pcts[ci] ?? 0);
+          return `${cnt} (${pct}%)`;
+        });
+        const r = wsSum.addRow([cat, ...vals]);
+        styleDataRow(r, Array.from({ length: results.pricePerception.samples.length }, (_, i) => i + 2));
+      });
+      const totRow = wsSum.addRow([
+        'Total',
+        ...results.pricePerception.samples.map((s) => (s.total > 0 ? `${s.total} (100%)` : '–')),
+      ]);
+      styleDataRow(totRow, Array.from({ length: results.pricePerception.samples.length }, (_, i) => i + 2));
+      totRow.eachCell((cell) => {
+        cell.fill = SUBHEADER_FILL;
+        cell.font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+      });
+      wsSum.addRow([]);
+    }
+
+    // Kesimpulan Uji Ranking (& Persepsi Harga)
+    if (panelReport.rankingConclusions.length > 0 || panelReport.priceConclusions.length > 0) {
+      wsSum.addRow([
+        `Kesimpulan Uji Ranking${results.pricePerception.hasData ? ' & Persepsi Harga' : ''}:`,
+      ]).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+      panelReport.rankingConclusions.forEach((rc, idx) => {
+        const r = wsSum.addRow([`${idx + 1}. ${rc.text}`]);
+        r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+      });
+      if (panelReport.priceConclusions.length > 0) {
+        const priceIdx = panelReport.rankingConclusions.length + 1;
+        const rangeText = results.pricePerception.priceRangeLabel
+          ? ` dengan rentang harga ${results.pricePerception.priceRangeLabel}`
+          : '';
+        const ph = wsSum.addRow([`${priceIdx}. Persepsi harga jual menu${rangeText}:`]);
+        ph.font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+        panelReport.priceConclusions.forEach((pc) => {
+          const r = wsSum.addRow([`   ${pc.letter}) ${pc.sampleName}: ${pc.text}`]);
+          r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+        });
+      }
+    }
+
+    wsSum.getColumn(1).width = 32;
+    for (let c = 2; c <= Math.max(k + 2, 5); c++) {
+      wsSum.getColumn(c).width = 18;
+    }
+    const maxSomersCols = (panelReport.somersTables[0]?.targetAttrs.length || 3) + 2;
+    wsSum.getColumn(maxSomersCols).width = 56;
+  } else {
+    const sumTitle = wsSum.addRow([`HASIL ANALISIS ${modeUpper}`]);
+    sumTitle.font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
 
   [
     ['Produk', projectName || 'Proyek WebSPSS'],
@@ -820,39 +1251,49 @@ export function buildSummaryWorkbook(
       'Atribut',
       ...roles.map((r) => r.displayName),
       'p-value',
-      'Sig vs α=0.05',
+      'Sig vs α=0,05',
       'Kesimpulan',
     ])
   );
 
   results.spiderLabels.forEach((lbl) => {
+    const sigInfo = getPrimarySigInfo(results, lbl);
     const a = results.anovaResults[lbl];
     const means = roles.map((r) => Number((results.spiderData[lbl]?.[r.idx] ?? 0).toFixed(3)));
-    const pVal = a ? a.pValue : 1;
-    const isSig = Boolean(a && a.sig);
+    const pVal = results.useFriedmanFallback ? sigInfo.pValue : a ? a.pValue : 1;
+    const isSig = results.useFriedmanFallback ? sigInfo.isSig : Boolean(a && a.sig);
     const r = wsSum.addRow([
       lbl,
       ...means,
       Number(pVal.toFixed(4)),
-      isSig ? 'p < 0.05' : 'p ≥ 0.05',
+      isSig ? 'p < 0,05' : 'p ≥ 0,05',
       isSig ? 'Berbeda Signifikan' : 'Tidak Berbeda Signifikan',
     ]);
     styleDataRow(r, [...Array.from({ length: k }, (_, i) => i + 2), k + 2, k + 3, k + 4]);
     for (let c = 2; c <= k + 1; c++) r.getCell(c).numFmt = '0.000';
     r.getCell(k + 2).numFmt = '0.0000';
-    r.getCell(k + 4).fill = isSig ? PASS_FILL : SUBHEADER_FILL;
+    r.getCell(k + 4).fill = isSig ? PASS_FILL : WARN_FILL;
     if (isSig) {
       r.getCell(k + 4).font = { bold: true, size: 10, color: { argb: 'FF065F46' } };
+    } else {
+      r.getCell(k + 4).font = { bold: true, size: 10, color: { argb: 'FF854D0E' } };
     }
+  });
+
+  // Ringkasan narasi lugas di bawah Tabel Signifikansi (tanpa jargon p-value/η²/subset)
+  const plainAnovaParas = buildPlainAnovaSummary(results);
+  plainAnovaParas.forEach((para) => {
+    const pr = wsSum.addRow([para]);
+    pr.getCell(1).alignment = { wrapText: true, vertical: 'top' };
   });
 
   wsSum.addRow([]);
 
-  // UJI LANJUTAN DUNCAN (ANOVA p < 0.05 ONLY per user preference #4; descending Subset 1='a' per #3)
+  // UJI LANJUTAN DUNCAN (hanya atribut berbeda signifikan, urutan menurun)
   wsSum.addRow(['UJI LANJUTAN DUNCAN']).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
   if (sigAttrs.length === 0) {
     wsSum.addRow([
-      'Tidak terdapat atribut yang berbeda signifikan secara statistik pada Uji ANOVA (seluruh atribut memiliki p ≥ 0,05).',
+      'Tidak terdapat atribut yang berbeda nyata antar sampel — seluruh atribut berada pada kelompok yang setara secara statistik.',
     ]).font = { italic: true, size: 10, color: { argb: 'FF475569' } };
     wsSum.addRow([]);
   } else {
@@ -861,8 +1302,9 @@ export function buildSummaryWorkbook(
       if (!a) return;
       const subsets = convertDuncanToSubset(a.sampleMeans, results.sampleNames, a.duncanGroups);
       const subHeaders = subsets.map((_, idx) => `Subset ${idx + 1}`);
+      const npctArr = results.hedonikNPct[lbl] || [];
 
-      wsSum.addRow([`Tabel ${tableNum}. Duncan_a - ${lbl}`]).font = {
+      wsSum.addRow([`Tabel ${tableNum}. Uji Lanjutan Duncan — ${lbl}`]).font = {
         bold: true,
         size: 11,
         color: { argb: 'FF1D4ED8' },
@@ -877,36 +1319,63 @@ export function buildSummaryWorkbook(
           n: a.sampleNs[role.idx] ?? results.nPanelists,
           mean: a.sampleMeans[role.idx] ?? 0,
           group: a.duncanGroups[role.idx] || 'a',
+          npct: npctArr[role.idx],
         }))
         .sort((x, y) => y.mean - x.mean);
 
-      orderedDesc.forEach((item) => {
+      orderedDesc.forEach((item, rankPos) => {
         const subCells = subsets.map((sub) => {
           const hit = sub.find((it) => it.index === item.si);
           return hit ? Number(item.mean.toFixed(2)) : '';
         });
-        const ket = getDuncanRowKeterangan(item.si, item.group, orderedDesc, subsets.length, baseSet);
+        const ket = formatDuncanKeteranganWithT2B(
+          item.si,
+          item.group,
+          orderedDesc,
+          subsets.length,
+          baseSet,
+          item.npct?.pct,
+          results.scale.threshold
+        );
         const r = wsSum.addRow([item.role.displayName, item.n, item.group, ...subCells, ket]);
         styleDataRow(r, [2, 3, ...subsets.map((_, idx) => idx + 4)]);
         for (let c = 4; c < 4 + subsets.length; c++) {
           if (typeof r.getCell(c).value === 'number') r.getCell(c).numFmt = '0.00';
         }
+        const ketColIdx = 4 + subsets.length;
+        const isTop = item.group.includes('a') && rankPos === 0;
+        const isLowestDistinct =
+          subsets.length >= 3 && rankPos === orderedDesc.length - 1 && !item.group.includes('a');
+        r.getCell(ketColIdx).fill = isTop || item.group.includes('a')
+          ? PASS_FILL
+          : isLowestDistinct
+            ? FAIL_FILL
+            : WARN_FILL;
+        r.getCell(ketColIdx).font = {
+          bold: true,
+          size: 10,
+          color: {
+            argb:
+              isTop || item.group.includes('a')
+                ? 'FF065F46'
+                : isLowestDistinct
+                  ? 'FF991B1B'
+                  : 'FF854D0E',
+          },
+        };
       });
 
-      const duncanLines = buildBtRthDuncanNarrative(results, lbl);
-      if (duncanLines.length > 0) {
-        wsSum.addRow(['Keterangan:']).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
-        duncanLines.forEach((line) => {
-          const lr = wsSum.addRow([line]);
-          lr.getCell(1).alignment = { wrapText: true, vertical: 'top' };
-        });
+      const plainDuncanText = buildPlainDuncanSummary(results, lbl);
+      if (plainDuncanText) {
+        const lr = wsSum.addRow([`Pembahasan: ${plainDuncanText}`]);
+        lr.getCell(1).alignment = { wrapText: true, vertical: 'top' };
       }
       wsSum.addRow([]);
     });
   }
 
-  // Tabel Atribut tidak beda signifikan (ANOVA p >= 0.05, with special borderline notes!)
-  wsSum.addRow([`Tabel ${tableNum}. Atribut tidak beda signifikan`]).font = {
+  // Tabel Atribut Tidak Berbeda Signifikan
+  wsSum.addRow([`Tabel ${tableNum}. Atribut Tidak Berbeda Signifikan`]).font = {
     bold: true,
     size: 11,
     color: { argb: 'FF1E293B' },
@@ -914,15 +1383,15 @@ export function buildSummaryWorkbook(
   tableNum += 1;
 
   if (nonSigAttrs.length === 0) {
-    wsSum.addRow(['Seluruh atribut menunjukkan perbedaan signifikan (p < 0,05).']).font = {
+    wsSum.addRow(['Seluruh atribut menunjukkan perbedaan nyata antar sampel.']).font = {
       italic: true,
       size: 10,
       color: { argb: 'FF475569' },
     };
   } else {
-    const borderlineNotes: string[] = [];
+    const borderlineAttrNames: string[] = [];
     if (hasBaseline) {
-      const baseHeaderLabel = `Baseline (Target) ${baseIndices.map((i) => roles[i].displayName).join(', ')}`;
+      const baseHeaderLabel = `Standar (${baseIndices.map((i) => roles[i].displayName).join(', ')})`;
       styleHeaderRow(
         wsSum.addRow([
           'Atribut',
@@ -936,26 +1405,26 @@ export function buildSummaryWorkbook(
         const means = results.spiderData[lbl] || [];
         const baseMean = baseIndices.reduce((acc, bi) => acc + (means[bi] ?? 0), 0) / baseIndices.length;
         const border = getBorderlineInfo(results, lbl);
-        if (border.isBorderline && border.detailNote) borderlineNotes.push(border.detailNote);
+        if (border.isBorderline) borderlineAttrNames.push(lbl);
 
         const treatCells = treatIndices.map((ti) => {
           const m = means[ti] ?? 0;
-          return `${m.toFixed(2)} ${m >= baseMean ? '✅' : '❌'}`;
+          return `${fmtId(m)} ${m >= baseMean ? '✅' : '❌'}`;
         });
         const allPass = treatIndices.every((ti) => (means[ti] ?? 0) >= baseMean);
         const anyPass = treatIndices.some((ti) => (means[ti] ?? 0) >= baseMean);
 
-        let kesText = border.shortConclusion;
-        if (!border.isBorderline) {
-          if (allPass) {
-            kesText = 'Target terpenuhi — seluruh perlakuan ≥ baseline (tidak berbeda signifikan)';
-          } else if (anyPass) {
-            kesText = 'Setara secara statistik (sebagian perlakuan memenuhi target baseline)';
-          } else {
-            const closestIdx = treatIndices.reduce((b, ti) => ((means[ti] ?? 0) > (means[b] ?? 0) ? ti : b), treatIndices[0]);
-            const diff = (means[closestIdx] ?? 0) - baseMean;
-            kesText = `Setara secara statistik (${roles[closestIdx].shortRole || roles[closestIdx].name} terdekat baseline, selisih ${diff.toFixed(2)})`;
-          }
+        let kesText = '';
+        if (border.isBorderline) {
+          kesText = 'Setara secara statistik (selisih tipis, perlu dicermati)';
+        } else if (allPass) {
+          kesText = 'Target terpenuhi — seluruh perlakuan ≥ standar';
+        } else if (anyPass) {
+          kesText = 'Setara secara statistik (sebagian perlakuan mencapai target)';
+        } else {
+          const closestIdx = treatIndices.reduce((b, ti) => ((means[ti] ?? 0) > (means[b] ?? 0) ? ti : b), treatIndices[0]);
+          const diff = (means[closestIdx] ?? 0) - baseMean;
+          kesText = `Setara secara statistik (${roles[closestIdx].shortRole || roles[closestIdx].name} terdekat standar, selisih ${fmtId(diff)})`;
         }
 
         const r = wsSum.addRow([lbl, ...treatCells, Number(baseMean.toFixed(2)), kesText]);
@@ -963,6 +1432,8 @@ export function buildSummaryWorkbook(
         r.getCell(treatIndices.length + 2).numFmt = '0.00';
         if (allPass) {
           r.getCell(treatIndices.length + 3).fill = PASS_FILL;
+        } else if (border.isBorderline) {
+          r.getCell(treatIndices.length + 3).fill = WARN_FILL;
         }
       });
     } else {
@@ -970,27 +1441,36 @@ export function buildSummaryWorkbook(
       nonSigAttrs.forEach((lbl) => {
         const means = roles.map((r) => Number((results.spiderData[lbl]?.[r.idx] ?? 0).toFixed(2)));
         const border = getBorderlineInfo(results, lbl);
-        if (border.isBorderline && border.detailNote) borderlineNotes.push(border.detailNote);
-        const r = wsSum.addRow([lbl, ...means, border.shortConclusion]);
+        if (border.isBorderline) borderlineAttrNames.push(lbl);
+        const kesText = border.isBorderline
+          ? 'Setara secara statistik (selisih tipis, perlu dicermati)'
+          : 'Setara secara statistik';
+        const r = wsSum.addRow([lbl, ...means, kesText]);
         styleDataRow(r, Array.from({ length: k }, (_, i) => i + 2));
         for (let c = 2; c <= k + 1; c++) r.getCell(c).numFmt = '0.00';
+        if (border.isBorderline) r.getCell(k + 2).fill = WARN_FILL;
       });
     }
 
-    // Keterangan under Tabel Atribut Tidak Beda Signifikan
-    wsSum.addRow(['Keterangan:']).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+    // Ringkasan lugas di bawah Tabel Atribut Tidak Berbeda Signifikan
     const nonSigNotes: string[] = [
-      `${nonSigAttrs.length} dari ${results.spiderLabels.length} atribut TIDAK BERBEDA NYATA (p ≥ 0,05) — profil antar sampel relatif setara secara statistik.`,
+      `${nonSigAttrs.length} dari ${results.spiderLabels.length} atribut sudah setara secara statistik antar sampel.`,
     ];
     if (hasBaseline && results.targetEvaluation.total > 0) {
       const passedNonSig = results.targetEvaluation.details.filter(
         (d) => d.pass && nonSigAttrs.includes(d.attrLabel)
       );
       nonSigNotes.push(
-        `Dari atribut tidak berbeda signifikan, ${passedNonSig.length} atribut memenuhi target nilai ≥ Baseline${passedNonSig.length > 0 ? ` (${passedNonSig.map((d) => d.attrLabel).join(', ')})` : ''}.`
+        passedNonSig.length > 0
+          ? `Dari atribut yang setara tersebut, ${passedNonSig.length} atribut sudah mencapai atau melampaui standar (${passedNonSig.map((d) => d.attrLabel).join(', ')}).`
+          : 'Meskipun setara secara statistik, belum ada atribut pada kelompok ini yang skor rata-ratanya melampaui standar.'
       );
     }
-    borderlineNotes.forEach((bn) => nonSigNotes.push(`Catatan penting: ${bn}`));
+    if (borderlineAttrNames.length > 0) {
+      nonSigNotes.push(
+        `Catatan: ${borderlineAttrNames.join(', ')} memiliki selisih skor yang cukup dekat dengan batas perbedaan nyata sehingga tetap perlu dicermati.`
+      );
+    }
     nonSigNotes.forEach((line) => {
       const lr = wsSum.addRow([line]);
       lr.getCell(1).alignment = { wrapText: true, vertical: 'top' };
@@ -1000,34 +1480,25 @@ export function buildSummaryWorkbook(
   wsSum.addRow([]);
 
   // Tabel Preferensi Panelis
-  wsSum.addRow([`Tabel ${tableNum}. Preferensi panelis`]).font = {
+  wsSum.addRow([`Tabel ${tableNum}. Preferensi Panelis`]).font = {
     bold: true,
     size: 11,
     color: { argb: 'FF1E293B' },
   };
   tableNum += 1;
-  styleHeaderRow(wsSum.addRow(['Rank', 'Nama Sampel', 'Total Poin', 'Rata-rata Poin', 'Persentase Poin', 'Status']));
+  styleHeaderRow(wsSum.addRow(['Ranking', 'Nama Sampel', 'Total Poin', 'Rata-rata Poin', 'Persentase Poin', 'Status']));
   if (results.preference.hasData && results.preference.ranking.length > 0) {
-    let altNum = 0;
     results.preference.ranking.forEach((item, idx) => {
       const role = roles[item.idx];
-      const r1Count = item.rankCounts[0] ?? 0;
-      let statusLabel = '';
-      if (idx === 0) {
-        statusLabel = `${role?.isBaseline ? 'Pemenang (Standar' : 'Pemenang ('} — dipilih #1 oleh ${r1Count}/${results.preference.totalValidPanelists} panelis)`;
-      } else {
-        altNum += 1;
-        statusLabel = `Alternatif ${altNum} (Dipilih #1 oleh ${r1Count}/${results.preference.totalValidPanelists} panelis)`;
-      }
       const r = wsSum.addRow([
         item.rank,
         role ? role.displayName : item.name,
         item.score,
         Number(item.average.toFixed(2)),
-        `${item.percentage.toFixed(1)}%`,
-        statusLabel,
+        fmtPctId(item.percentage, 1),
+        `Peringkat ${item.rank}`,
       ]);
-      styleDataRow(r, [1, 3, 4, 5]);
+      styleDataRow(r, [1, 3, 4, 5, 6]);
       r.getCell(4).numFmt = '0.00';
       if (idx === 0) {
         r.eachCell((cell) => {
@@ -1036,16 +1507,51 @@ export function buildSummaryWorkbook(
         });
       }
     });
+
+    const plainRank = buildPlainRankingNarrative(results);
+    const rankIntroRow = wsSum.addRow([plainRank.intro]);
+    rankIntroRow.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    plainRank.bullets.forEach((b) => {
+      const br = wsSum.addRow([`• ${b.title} ${b.detail}`]);
+      br.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
   } else {
     wsSum.addRow(['-', 'Belum ada data urutan preferensi pada kolom PREFERENSI.', '', '', '', '']);
   }
 
   wsSum.addRow([]);
 
-  // Tabel Perbandingan Antar Perlakuan (vs Eksisting / Baseline)
-  const compMatrix = buildComparisonMatrix(results);
+  // Tabel Ringkasan Komentar Kualitatif Panelis (ditambahkan bila ada komentar panelis)
+  if (qualAnalysis.hasComments && qualAnalysis.themes.length > 0) {
+    wsSum.addRow([
+      `Tabel ${tableNum}. Ringkasan Komentar Kualitatif Panelis (n = ${qualAnalysis.totalPanelists})`,
+    ]).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+    tableNum += 1;
+    styleHeaderRow(
+      wsSum.addRow([
+        'Tema Komentar Panelis',
+        'Frekuensi Sebutan',
+        'Temuan Positif',
+        'Catatan Perbaikan / Kritik Panelis',
+      ])
+    );
+    qualAnalysis.themes.forEach((th) => {
+      const r = wsSum.addRow([
+        th.theme,
+        `${th.panelistCount}/${th.totalPanelists} panelis (${Math.round(th.pct)}%)`,
+        th.positiveSummary,
+        th.criticismSummary,
+      ]);
+      styleDataRow(r, [2]);
+      r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+    });
+    wsSum.addRow([]);
+  }
+
+  // Tabel Perbandingan Antar Perlakuan
+  const compMatrix = buildPlainComparisonMatrix(results);
   wsSum.addRow([
-    `Tabel ${tableNum}. Perbandingan Antar Perlakuan${hasBaseline ? ' (vs Baseline)' : ''}`,
+    `Tabel ${tableNum}. Perbandingan Antar Perlakuan${hasBaseline ? ' (vs Standar)' : ''}`,
   ]).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
   tableNum += 1;
   styleHeaderRow(
@@ -1066,7 +1572,6 @@ export function buildSummaryWorkbook(
     }
   });
   if (compMatrix.summaryNotes.length > 0) {
-    wsSum.addRow(['Keterangan:']).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
     compMatrix.summaryNotes.forEach((line) => {
       const lr = wsSum.addRow([line]);
       lr.getCell(1).alignment = { wrapText: true, vertical: 'top' };
@@ -1075,16 +1580,71 @@ export function buildSummaryWorkbook(
 
   wsSum.addRow([]);
 
-  // Tindak Lanjut (Generalized, baseline-aware numbered action plan)
-  wsSum.addRow(['Tindak Lanjut :']).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
-  const actionPlan = buildBaselineAwareActionPlan(results);
-  actionPlan.forEach((pt, idx) => {
-    const r = wsSum.addRow([`${idx + 1}. ${pt}`]);
+  // KESIMPULAN + Tabel Ringkasan Status Pencapaian Target Kualitas Sensori per Sampel
+  wsSum.addRow(['KESIMPULAN']).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+  wsSum.addRow([
+    hasBaseline
+      ? `Tabel ${tableNum}. Ringkasan Status Pencapaian Target Kualitas Sensori per Sampel`
+      : `Tabel ${tableNum}. Ringkasan Profil & Peringkat Kualitas Sensori per Sampel`,
+  ]).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
+  tableNum += 1;
+  styleHeaderRow(
+    wsSum.addRow([
+      'Produk / Sampel',
+      hasBaseline ? 'Status vs Target' : 'Peringkat / Status',
+      'Keunggulan Utama',
+      hasBaseline ? 'Kelemahan (Signifikan)' : 'Catatan Evaluasi',
+    ])
+  );
+  const statusRows = buildSampleStatusSummaryRows(results);
+  statusRows.forEach((stRow) => {
+    const r = wsSum.addRow([
+      stRow.role.displayName,
+      stRow.statusLines.join('\n'),
+      stRow.strengthBullets.map((b) => `• ${b}`).join('\n'),
+      stRow.weaknessBullets.map((b) => `• ${b}`).join('\n'),
+    ]);
+    styleDataRow(r, [2]);
+    r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+    r.getCell(2).fill =
+      stRow.statusTone === 'pass'
+        ? PASS_FILL
+        : stRow.statusTone === 'fail'
+          ? FAIL_FILL
+          : WARN_FILL;
+    r.getCell(2).font = {
+      bold: true,
+      size: 10,
+      color: {
+        argb:
+          stRow.statusTone === 'pass'
+            ? 'FF065F46'
+            : stRow.statusTone === 'fail'
+              ? 'FF991B1B'
+              : 'FF854D0E',
+      },
+    };
+  });
+
+  const plainConclusions = buildPlainConclusionPoints(results);
+  plainConclusions.forEach((pt, idx) => {
+    const r = wsSum.addRow([`${idx + 1}. ${pt.label}: ${pt.text}`]);
+    r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+  });
+
+  wsSum.addRow([]);
+
+  // TINDAK LANJUT (bahasa lugas, tanpa jargon statistik)
+  wsSum.addRow(['TINDAK LANJUT']).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+  const plainActions = buildPlainActionPlan(results);
+  plainActions.forEach((pt, idx) => {
+    const r = wsSum.addRow([`${idx + 1}. ${pt.label}: ${pt.text}`]);
     r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
   });
 
   autoFitColumns(wsSum, 14, 46);
   wsSum.getColumn(1).width = Math.max(wsSum.getColumn(1).width || 34, 38);
+  }
 
   // ==================== TAB 2: SPIDER WEB ====================
   const wsSpider = wb.addWorksheet(makeSafeSheetName('Spider Web', usedSheetNames));
@@ -1171,24 +1731,23 @@ export function buildSummaryWorkbook(
 
   wsSpider.addRow([]);
   wsSpider.addRow(['PEMBAHASAN SPIDER WEB CHART']).font = { bold: true, size: 11, color: { argb: 'FF1E293B' } };
-  const sortedOverall = [...sampleOverallStats].sort((a, b) => b.avg - a.avg);
-  const topSt = sortedOverall[0];
-  const lowSt = sortedOverall[sortedOverall.length - 1];
-  const spiderNotes = [
-    `Spider Web Chart memvisualisasikan profil sensoris dari ${k} sampel berdasarkan ${results.spiderLabels.length} atribut pada skala 1–${results.scale.points}. Semakin luas area poligon, semakin tinggi skor profil rata-rata panelis.`,
-    topSt
-      ? `SAMPEL TERTINGGI: ${topSt.role.displayName} — Rata-rata keseluruhan ${topSt.avg.toFixed(2)}; kekuatan utama: ${topSt.hi.lbl} (${topSt.hi.val.toFixed(2)}); area terendah: ${topSt.lo.lbl} (${topSt.lo.val.toFixed(2)}).`
-      : '',
-    lowSt && lowSt !== topSt
-      ? `SAMPEL TERENDAH: ${lowSt.role.displayName} — Rata-rata keseluruhan ${lowSt.avg.toFixed(2)}; kekuatan utama: ${lowSt.hi.lbl} (${lowSt.hi.val.toFixed(2)}); area perbaikan utama: ${lowSt.lo.lbl} (${lowSt.lo.val.toFixed(2)}).`
-      : '',
-    topSt && lowSt && topSt !== lowSt
-      ? `Selisih rata-rata keseluruhan antara sampel tertinggi dan terendah sebesar ${(topSt.avg - lowSt.avg).toFixed(2)} poin.`
-      : '',
-  ].filter(Boolean);
-  spiderNotes.forEach((line) => {
-    const r = wsSpider.addRow([line]);
-    r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+  const spiderIntro = wsSpider.addRow([
+    `Spider Web Chart menampilkan profil sensori ${k} sampel pada ${results.spiderLabels.length} atribut (skala 1–${results.scale.points}). Semakin luas area poligon, semakin tinggi skor rata-rata panelis.`,
+  ]);
+  spiderIntro.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+
+  const spiderBlocks = buildPlainSpiderSampleBlocks(results);
+  spiderBlocks.forEach((blk) => {
+    const hdr = wsSpider.addRow([`${blk.header}:`]);
+    hdr.font = { bold: true, size: 10, color: { argb: 'FF1E293B' } };
+    [
+      `• Secara Keseluruhan: ${blk.overall}`,
+      `• Keunggulan: ${blk.strength}`,
+      `• Perlu Perbaikan / Catatan: ${blk.improvement}`,
+    ].forEach((line) => {
+      const r = wsSpider.addRow([line]);
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
   });
 
   autoFitColumns(wsSpider, 14, 44);
@@ -1490,16 +2049,40 @@ export function buildSummaryWorkbook(
   wsRank.addRow([]);
   wsRank.addRow(['3. Kesimpulan Uji Ranking']).font = { bold: true, size: 11, color: { argb: 'FF0F172A' } };
   if (results.preference.hasData) {
-    results.preference.ranking.forEach((item, idx) => {
-      const role = roles[item.idx];
-      const rankLabel = idx === 0 ? 'paling disukai (peringkat #1)' : `berada pada peringkat #${item.rank}`;
-      const r = wsRank.addRow([
-        `${idx + 1}. ${role ? role.displayName : item.name} ${rankLabel} dengan skor total ${item.score} poin (rata-rata ${item.average.toFixed(2)}; ${item.percentage.toFixed(1)}%, memperoleh ${item.rankCounts[0] ?? 0} pilihan Ranking 1 dari ${results.preference.totalValidPanelists} panelis).`,
-      ]);
+    const plainRankTab4 = buildPlainRankingNarrative(results);
+    const introR = wsRank.addRow([plainRankTab4.intro]);
+    introR.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    plainRankTab4.bullets.forEach((b) => {
+      const r = wsRank.addRow([`• ${b.title} ${b.detail}`]);
       r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
     });
   } else {
     wsRank.addRow(['Belum ada data preferensi yang terisi untuk dihitung skor Borda.']);
+  }
+
+  if (qualAnalysis.hasComments && qualAnalysis.themes.length > 0) {
+    wsRank.addRow([]);
+    wsRank.addRow([
+      `4. Ringkasan Komentar Kualitatif Panelis (n = ${qualAnalysis.totalPanelists})`,
+    ]).font = { bold: true, size: 11, color: { argb: 'FF0F172A' } };
+    styleHeaderRow(
+      wsRank.addRow([
+        'Tema Komentar Panelis',
+        'Frekuensi Sebutan',
+        'Temuan Positif',
+        'Catatan Perbaikan / Kritik Panelis',
+      ])
+    );
+    qualAnalysis.themes.forEach((th) => {
+      const r = wsRank.addRow([
+        th.theme,
+        `${th.panelistCount}/${th.totalPanelists} panelis (${Math.round(th.pct)}%)`,
+        th.positiveSummary,
+        th.criticismSummary,
+      ]);
+      styleDataRow(r, [2]);
+      r.getCell(1).font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+    });
   }
 
   autoFitColumns(wsRank, 12, 48);

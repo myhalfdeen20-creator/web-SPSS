@@ -11,7 +11,7 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import type { AnalysisResults } from '../types';
+import type { AnalysisResults, DataRow, HedonikReportFormat } from '../types';
 import { SAMPLE_COLORS } from '../data/presets';
 import {
   buildBaselineAwareActionPlan,
@@ -27,14 +27,17 @@ import {
 import { convertDuncanToSubset } from '../stats/statistics';
 import { SpiderChartCanvas } from './SpiderChartCanvas';
 import { ConclusionBlock, StatusBadge } from './OutputViewer';
+import { PanelKomersialSummaryView } from './PanelKomersialSummaryView';
 
 interface SummaryViewerProps {
   projectName?: string;
   results: AnalysisResults | null;
+  dataRows?: DataRow[];
   summaryGenerated: boolean;
   isStale: boolean;
   isDark: boolean;
   isFullWidth?: boolean;
+  onChangeHedonikReportFormat?: (fmt: HedonikReportFormat) => void;
   onGenerateSummary: () => void;
   onExportSummaryExcel: () => void;
   onExportLhpDocx: () => void;
@@ -45,10 +48,12 @@ interface SummaryViewerProps {
 export const SummaryViewer: React.FC<SummaryViewerProps> = ({
   projectName,
   results,
+  dataRows = [],
   summaryGenerated,
   isStale,
   isDark,
   isFullWidth = false,
+  onChangeHedonikReportFormat,
   onGenerateSummary,
   onExportSummaryExcel,
   onExportLhpDocx,
@@ -56,6 +61,14 @@ export const SummaryViewer: React.FC<SummaryViewerProps> = ({
   onRefreshAnalysis,
 }) => {
   const showBody = Boolean(results && summaryGenerated);
+  const isPanelKomersial = Boolean(
+    showBody &&
+      results &&
+      !results.isQC &&
+      results.analysisMode === 'hedonik' &&
+      results.hedonikReportFormat === 'panel_komersial' &&
+      results.t2bTables.length > 0
+  );
   const conclusion = showBody && results ? buildStructuredConclusion(results) : null;
   const displayTitle = projectName?.trim() || 'Evaluasi Sensorik R&D';
 
@@ -122,17 +135,59 @@ export const SummaryViewer: React.FC<SummaryViewerProps> = ({
           <h2 className="text-sm font-bold tracking-tight text-white whitespace-nowrap">
             Executive Summary
           </h2>
-          {showBody && results && (
-            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-medium bg-white/10 text-blue-200 border border-white/10">
-              {results.isQC
-                ? results.targetEnabled
-                  ? 'Quality Control 1-Sampel'
-                  : 'Profil Deskriptif 1-Sampel'
-                : results.targetEnabled
-                  ? 'Dashboard Keputusan'
-                  : 'Komparatif Murni'}
-            </span>
-          )}
+          {showBody &&
+            results &&
+            !(
+              !results.isQC &&
+              results.analysisMode === 'hedonik' &&
+              results.t2bTables.length > 0 &&
+              onChangeHedonikReportFormat
+            ) && (
+              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-medium bg-white/10 text-blue-200 border border-white/10">
+                {results.isQC
+                  ? results.targetEnabled
+                    ? 'Quality Control 1-Sampel'
+                    : 'Profil Deskriptif 1-Sampel'
+                  : results.targetEnabled
+                    ? 'Dashboard Keputusan'
+                    : 'Komparatif Murni'}
+              </span>
+            )}
+          {showBody &&
+            results &&
+            !results.isQC &&
+            results.analysisMode === 'hedonik' &&
+            results.t2bTables.length > 0 &&
+            onChangeHedonikReportFormat && (
+              <div
+                className="inline-flex items-center rounded-lg bg-white/[0.08] p-0.5 border border-white/15"
+                role="group"
+                aria-label="Format Laporan Hedonik"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeHedonikReportFormat('panel_komersial')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    results.hedonikReportFormat === 'panel_komersial'
+                      ? 'bg-emerald-500 text-white shadow-2xs'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Panel Komersial (T2B)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeHedonikReportFormat('standard')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    results.hedonikReportFormat !== 'panel_komersial'
+                      ? 'bg-blue-500 text-white shadow-2xs'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Standar (ANOVA)
+                </button>
+              </div>
+            )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -196,7 +251,7 @@ export const SummaryViewer: React.FC<SummaryViewerProps> = ({
       )}
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-5 pb-16">
         <div className={isFullWidth ? 'max-w-6xl mx-auto w-full space-y-5' : 'space-y-4'}>
           {!showBody || !results ? (
             <div className="min-h-[300px] flex flex-col items-center justify-center text-center p-8 rounded-xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-[#0f1625] surface-card">
@@ -499,6 +554,14 @@ export const SummaryViewer: React.FC<SummaryViewerProps> = ({
                 </div>
               )}
             </>
+          ) : isPanelKomersial ? (
+            <PanelKomersialSummaryView
+              displayTitle={displayTitle}
+              results={results}
+              dataRows={dataRows}
+              isDark={isDark}
+              isFullWidth={isFullWidth}
+            />
           ) : (
             /* ========== MULTI-SAMPLE (2-5) EXECUTIVE SUMMARY ========== */
             <>
@@ -1116,7 +1179,10 @@ export const SummaryViewer: React.FC<SummaryViewerProps> = ({
                                   Duncan_a — {lbl}
                                 </span>
                                 <span className="text-[10.5px] font-mono text-slate-500">
-                                  p = {formatPValue(a.pValue)}
+                                  {(() => {
+                                    const pv = formatPValue(a.pValue);
+                                    return pv.startsWith('<') ? `p ${pv}` : `p = ${pv}`;
+                                  })()}
                                 </span>
                               </div>
 

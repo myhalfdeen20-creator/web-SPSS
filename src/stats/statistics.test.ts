@@ -464,26 +464,40 @@ describe('IBM SPSS Statistics Engine', () => {
       return lines.join('\n');
     };
 
-    // Tab 1: SUMMARY REPORT — BT RTH structure, ANOVA p<0.05 only for Duncan, borderline in Tabel 6, zero embedded Spider Web chart
+    // Tab 1: SUMMARY REPORT — Plain-Indonesian prose, ANOVA p<0.05 only for Duncan, status summary table, zero embedded Spider Web chart
     const wsSummary = wb.getWorksheet('SUMMARY REPORT')!;
     assert.equal(wsSummary.getImages().length, 0);
     const sumJoined = extractSheetText('SUMMARY REPORT');
     assert.ok(sumJoined.includes('Tabel 1. Tujuan Pengujian'));
     assert.ok(sumJoined.includes('Tabel 2. Tabel Signifikansi'));
-    assert.ok(sumJoined.includes('Duncan_a - Kelembutan Isian'));
-    assert.ok(!sumJoined.includes('Duncan_a - Kekerasan Isian'), 'Kekerasan Isian (p=0.108) must NOT be in Tab 1 Duncan');
-    assert.ok(sumJoined.includes('Atribut tidak beda signifikan'));
+    assert.ok(sumJoined.includes('Uji Lanjutan Duncan — Kelembutan Isian'));
+    assert.ok(!sumJoined.includes('Uji Lanjutan Duncan — Kekerasan Isian'), 'Kekerasan Isian (p=0.108) must NOT be in Tab 1 Duncan');
+    assert.ok(sumJoined.includes('Atribut Tidak Berbeda Signifikan'));
     assert.ok(sumJoined.includes('Kekerasan Isian'));
-    assert.ok(sumJoined.includes('terpisah pada uji lanjut Duncan'));
-    assert.ok(sumJoined.includes('Preferensi panelis'));
+    assert.ok(sumJoined.includes('selisih tipis, perlu dicermati'));
+    assert.ok(sumJoined.includes('Preferensi Panelis'));
     assert.ok(sumJoined.includes('Perbandingan Antar Perlakuan'));
-    assert.ok(sumJoined.includes('Tindak Lanjut :'));
+    assert.ok(sumJoined.includes('Ringkasan Status Pencapaian Target Kualitas Sensori per Sampel'));
+    assert.ok(sumJoined.includes('KESIMPULAN'));
+    assert.ok(sumJoined.includes('TINDAK LANJUT'));
+    // Zero statistical jargon in Tab 1 narrative prose
+    assert.ok(!sumJoined.includes('η²='), 'Tab 1 narrative must not contain η²=');
+    assert.ok(!sumJoined.includes('Need Improvement'), 'Tab 1 narrative must not contain Need Improvement');
+    assert.ok(!sumJoined.includes('Acceptable'), 'Tab 1 narrative must not contain Acceptable');
+    assert.ok(!sumJoined.includes('subset a'), 'Tab 1 narrative must not contain subset a');
+    assert.ok(!sumJoined.includes('subset b'), 'Tab 1 narrative must not contain subset b');
+    assert.ok(!sumJoined.includes('borderline ANOVA'), 'Tab 1 narrative must not contain borderline ANOVA');
+    // Indonesian comma decimals in narrative text
+    assert.ok(/\d+,\d+/.test(sumJoined), 'Tab 1 narrative should use Indonesian comma decimals');
 
-    // Tab 2: Spider Web — clean non-duplicated table + overall average + discussion
+    // Tab 2: Spider Web — clean non-duplicated table + overall average + 3-point per-sample plain discussion
     const spiderJoined = extractSheetText('Spider Web');
     assert.ok(spiderJoined.includes('SPIDER WEB CHART DATA & ANALISIS'));
     assert.ok(spiderJoined.includes('RATA-RATA KESELURUHAN PER SAMPEL'));
     assert.ok(spiderJoined.includes('PEMBAHASAN SPIDER WEB CHART'));
+    assert.ok(spiderJoined.includes('• Secara Keseluruhan:'));
+    assert.ok(spiderJoined.includes('• Keunggulan:'));
+    assert.ok(spiderJoined.includes('• Perlu Perbaikan / Catatan:'));
 
     // Tab 3: ANOVA & Duncan — SPSS Descriptives + 3-row ANOVA + full Duncan including Kekerasan Isian
     const anovaJoined = extractSheetText('ANOVA & Duncan');
@@ -565,7 +579,29 @@ describe('IBM SPSS Statistics Engine', () => {
     assert.ok(qual.themes.some((t) => t.panelistCount >= 6));
     assert.ok(qual.themes.some((t) => t.positiveSummary.includes('8 catatan')));
 
-    // Verify LHP DOCX generates valid ZIP (PK\x03\x04) with corporate header & dynamic content
+    // Verify Summary Excel includes Qualitative Comment Summary Table when comments exist
+    const wbWithComments = buildSummaryWorkbook(spssResWithComments, enrichedRows, 'Kani Roll Konsistensi', '2026-07-02');
+    const extractFromWb = (workbook: typeof wbWithComments, sheetName: string): string => {
+      const ws = workbook.getWorksheet(sheetName)!;
+      const lines: string[] = [];
+      ws.eachRow((row) => {
+        row.eachCell((cell) => {
+          if (cell.value !== null && cell.value !== undefined) lines.push(String(cell.value));
+        });
+      });
+      return lines.join('\n');
+    };
+    assert.ok(
+      extractFromWb(wbWithComments, 'SUMMARY REPORT').includes('Ringkasan Komentar Kualitatif Panelis'),
+      'Summary Excel Tab 1 must include Ringkasan Komentar Kualitatif Panelis when comments exist'
+    );
+    assert.ok(
+      extractFromWb(wbWithComments, 'Uji Ranking & Komentar').includes('Ringkasan Komentar Kualitatif Panelis'),
+      'Summary Excel Tab 4 must include Ringkasan Komentar Kualitatif Panelis when comments exist'
+    );
+
+    // Verify LHP DOCX generates valid ZIP (PK\x03\x04) with corporate header & plain-Indonesian narrative
+    const JSZip = (await import('jszip')).default;
     const logoBytes = new Uint8Array(readFileSync('public/assets/aistudio/logo_b6273e21.jpg'));
     const multiDocx = await buildLhpDocxBuffer({
       results: spssResWithComments,
@@ -579,7 +615,18 @@ describe('IBM SPSS Statistics Engine', () => {
     assert.equal(multiDocx[1], 0x4b); // 'K'
     assert.ok(multiDocx.byteLength > 15000, `Expected substantial DOCX size, got ${multiDocx.byteLength}`);
 
-    // Verify 1-Sample QC mode LHP DOCX adapts cleanly
+    const multiTargetZip = await JSZip.loadAsync(multiDocx);
+    const multiTargetXml = await multiTargetZip.file('word/document.xml')!.async('string');
+    assert.ok(multiTargetXml.includes('Pembahasan: '), 'Word LHP must contain Pembahasan under Duncan tables');
+    assert.ok(!multiTargetXml.includes('η² ='), 'Word LHP narrative must not contain η² =');
+    assert.ok(!multiTargetXml.includes('subset Duncan'), 'Word LHP narrative must not contain subset Duncan');
+    assert.ok(!multiTargetXml.includes('Need Improvement'), 'Word LHP narrative must not contain Need Improvement');
+    assert.ok(!multiTargetXml.includes('Acceptable'), 'Word LHP narrative must not contain Acceptable');
+    assert.ok(!multiTargetXml.includes('ANOVA p ='), 'Word LHP narrative must not contain ANOVA p =');
+    assert.ok(multiTargetXml.includes('Status Kualitas Sensori:'), 'Word LHP conclusion must have bold Status Kualitas Sensori label');
+    assert.ok(multiTargetXml.includes('Ringkasan Status Pencapaian Target Kualitas Sensori per Sampel'));
+
+    // Verify 1-Sample QC mode LHP DOCX & Summary Excel adapt cleanly with plain Indonesian prose
     const qcPreset = buildPresetData(1, 'hedonik', DEFAULT_HEDONIK_VARS, getDefaultVarDefsForMode('hedonik'));
     qcPreset.dataRows[0].KOMENTAR = 'Rasa gurih pas dan warna menarik';
     qcPreset.dataRows[1].KOMENTAR = 'Tekstur agak keras perlu diperbaiki';
@@ -594,6 +641,13 @@ describe('IBM SPSS Statistics Engine', () => {
       isGold: true,
       panelDate: '2026-07-02',
     });
+    const qcWb = buildSummaryWorkbook(qcRes, qcPreset.dataRows, 'QC Batch Kani Roll', '2026-07-02');
+    const qcSummaryTxt = extractFromWb(qcWb, '1. Ringkasan Eksekutif');
+    assert.ok(qcSummaryTxt.includes('Ringkasan Status Pencapaian Target QC'));
+    assert.ok(qcSummaryTxt.includes('Ringkasan Komentar Kualitatif Panelis'));
+    assert.ok(qcSummaryTxt.includes('TINDAK LANJUT'));
+    assert.ok(!qcSummaryTxt.includes('p ='), '1-sample Summary Excel narrative must not contain p =');
+
     const qcDocx = await buildLhpDocxBuffer({
       results: qcRes,
       dataRows: qcPreset.dataRows,
@@ -605,10 +659,13 @@ describe('IBM SPSS Statistics Engine', () => {
     assert.equal(qcDocx[0], 0x50);
     assert.equal(qcDocx[1], 0x4b);
     assert.ok(qcDocx.byteLength > 10000, `Expected substantial QC DOCX size, got ${qcDocx.byteLength}`);
+    const qcDocZip = await JSZip.loadAsync(qcDocx);
+    const qcDocXml = await qcDocZip.file('word/document.xml')!.async('string');
+    assert.ok(!qcDocXml.includes(', p ='), '1-sample QC Word LHP status table must not embed p =');
+    assert.ok(qcDocXml.includes('Status Pencapaian Target:'));
 
     // 6. Optional Target Benchmark OFF (Multi-Sample Komparatif Murni & 1-Sample Profil Deskriptif)
     const { getSampleRoles } = await import('../reports/narrativeEngine');
-    const JSZip = (await import('jszip')).default;
 
     const multiNoTargetRes = runFullAnalysis({
       dataRows: enrichedRows,
@@ -801,6 +858,120 @@ describe('IBM SPSS Statistics Engine', () => {
     assert.ok(headers3.includes('Mean'));
     assert.ok(headers3.includes('T2B (≥4) %'));
   });
+
+  it('audit regressions: target overlap rejection, project JSON sanitization, panelist comment alignment, and dynamic price action plan', async () => {
+    const { validateTargetString } = await import('./statistics');
+    const { sanitizeProjectSnapshot } = await import('../utils/projectValidation');
+    const { analyzeQualitativeComments } = await import('../reports/narrativeEngine');
+    const { buildHedonikPanelReport } = await import('../reports/hedonikPanelReport');
+    const { DEFAULT_HEDONIK_VARS, getDefaultVarDefsForMode } = await import('../data/presets');
+
+    // 1. Target validation rejects treatment/baseline overlap & deduplicates tokens
+    const samples = ['Sampel A', 'Sampel B', 'Sampel C'];
+    assert.equal(validateTargetString('A >= A', 3, samples).valid, false);
+    assert.equal(validateTargetString('A, B >= A', 3, samples).valid, false);
+    assert.equal(validateTargetString('B, B >= A', 3, samples).valid, true);
+    assert.equal(validateTargetString('B, C >= A', 3, samples).valid, true);
+
+    // 2. Project JSON sanitization strips prototype-pollution keys & deduplicates names
+    const maliciousRaw = JSON.parse(
+      '{"projectName":"Audit Test","numSamples":2,"sampleNames":["S1","S1"],"activeVariables":["rasa","aroma","__proto__"],"variableDefs":{"rasa":{"label":"Rasa","hedonik":"HEDONIK RASA"},"aroma":{"label":"Aroma","hedonik":"HEDONIK RASA"},"__proto__":{"label":"Evil","hedonik":"EVIL"}},"dataRows":[{"Nama Panelis":"P1","HEDONIK RASA":4,"HEDONIK RASA2":5,"__proto__":{"polluted":true},"constructor":"bad"}]}'
+    );
+    const cleaned = sanitizeProjectSnapshot(maliciousRaw);
+    assert.ok(cleaned !== null);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+    assert.deepEqual(cleaned!.activeVariables, ['rasa', 'aroma']);
+    assert.deepEqual(cleaned!.sampleNames, ['S1', 'S1 (2)']);
+    assert.notEqual(cleaned!.variableDefs.rasa.hedonik, cleaned!.variableDefs.aroma.hedonik);
+    assert.equal(Object.prototype.hasOwnProperty.call(cleaned!.dataRows[0], 'constructor'), false);
+    assert.equal(sanitizeProjectSnapshot(null), null);
+    assert.equal(sanitizeProjectSnapshot({ dataRows: [] }), null);
+
+    // 3. Qualitative comment alignment when row 0 has empty PREFERENSI and row 1 has valid PREFERENSI
+    const varDefs = getDefaultVarDefsForMode('hedonik');
+    const activeVars = ['rasa', 'overall'];
+    const alignedRows = [
+      {
+        'Nama Panelis': 'P1',
+        'HEDONIK RASA': 4,
+        'OVERALL LIKING': 4,
+        'HEDONIK RASA2': 5,
+        'OVERALL LIKING2': 5,
+        PREFERENSI: '',
+        ALASAN: '',
+      },
+      {
+        'Nama Panelis': 'P2',
+        'HEDONIK RASA': 2,
+        'OVERALL LIKING': 2,
+        'HEDONIK RASA2': 5,
+        'OVERALL LIKING2': 5,
+        PREFERENSI: 'Sampel B;Sampel A',
+        ALASAN: 'Rasa gurih lebih nikmat dan seimbang',
+      },
+    ];
+    const alignedRes = runFullAnalysis({
+      dataRows: alignedRows,
+      numSamples: 2,
+      sampleNames: ['Sampel A', 'Sampel B'],
+      activeVariables: activeVars,
+      variableDefs: varDefs,
+      testMode: 'hedonik',
+      targetConfig: { enabled: false, rawInput: '', treatments: [], baselines: [], numericTarget: 4, isValid: true },
+      isGold: true,
+    });
+    const qual = analyzeQualitativeComments(alignedRes, alignedRows);
+    assert.equal(qual.hasComments, true);
+    const rasaTheme = qual.themes.find((t) => t.theme.toLowerCase().includes('rasa'));
+    assert.ok(rasaTheme !== undefined);
+    const p2Quote = `${rasaTheme!.positiveSummary} ${rasaTheme!.criticismSummary}`;
+    assert.ok(
+      p2Quote.includes('Sampel B'),
+      `Expected P2 ALASAN to map to Sampel B despite P1 missing PREFERENSI, got: ${p2Quote}`
+    );
+
+    // 4. Hedonik panel price perception action plan reacts when price is perceived expensive (<50% favorable)
+    const expRows = Array.from({ length: 6 }, (_, i) => ({
+      'Nama Panelis': `P${i + 1}`,
+      'HEDONIK PENAMPILAN': 4,
+      'HEDONIK AROMA': 4,
+      'HEDONIK RASA': 4,
+      'HEDONIK TEKSTUR': 4,
+      'OVERALL LIKING': 4,
+      RECOMMENDED: 4,
+      'PURCHASE INTENT': 4,
+      'HEDONIK PENAMPILAN2': 5,
+      'HEDONIK AROMA2': 5,
+      'HEDONIK RASA2': 5,
+      'HEDONIK TEKSTUR2': 5,
+      'OVERALL LIKING2': 5,
+      RECOMMENDED2: 5,
+      'PURCHASE INTENT2': 5,
+      HARGA: 'Sangat mahal',
+      HARGA2: 'Mahal',
+      PREFERENSI: 'Sampel B;Sampel A',
+    }));
+    const expRes = runFullAnalysis({
+      dataRows: expRows,
+      numSamples: 2,
+      sampleNames: ['Sampel A', 'Sampel B'],
+      activeVariables: [...DEFAULT_HEDONIK_VARS],
+      variableDefs: varDefs,
+      testMode: 'hedonik',
+      targetConfig: { enabled: false, rawInput: '', treatments: [], baselines: [], numericTarget: 4, isValid: true },
+      isGold: true,
+      hedonikReportFormat: 'panel_komersial',
+      priceRangeLabel: 'Rp 50.000',
+    });
+    const panelReport = buildHedonikPanelReport(expRes, expRows);
+    const priceAction = panelReport.actionPlan.find((a) => a.label === 'Validasi Harga Jual Menu');
+    assert.ok(priceAction !== undefined);
+    assert.ok(
+      priceAction!.text.toLowerCase().includes('mahal'),
+      `Expected expensive price warning when favorablePct=0%, got: ${priceAction!.text}`
+    );
+  });
 });
+
 
 

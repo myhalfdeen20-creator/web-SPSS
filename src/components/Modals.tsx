@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -31,6 +31,18 @@ const ModalShell: React.FC<{
   footer?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ open, title, subtitle, onClose, maxWidthClass = 'max-w-xl', footer, children }) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
     <div
@@ -38,6 +50,9 @@ const ModalShell: React.FC<{
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className={`w-[calc(100vw-24px)] ${maxWidthClass} max-h-[86vh] flex flex-col rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -102,12 +117,24 @@ export const VariableManagerModal: React.FC<VariableManagerModalProps> = ({
   const handleAdd = () => {
     const label = newLabel.trim();
     if (!label) return;
-    let key = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'atribut';
-    if (draftDefs[key]) key = `${key}_${Date.now().toString().slice(-3)}`;
+    const baseKey = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'atribut';
+    let key = baseKey;
+    let suffix = 2;
+    while (draftActive.includes(key)) {
+      key = `${baseKey}_${suffix++}`;
+    }
     const prefix = SCALES[testMode].prefix;
+    const existingCols = new Set(
+      draftActive.map((k) => (draftDefs[k]?.hedonik || k).trim().toUpperCase())
+    );
+    let colName = `${prefix} ${label.toUpperCase()}`;
+    let colSuffix = 2;
+    while (existingCols.has(colName.toUpperCase())) {
+      colName = `${prefix} ${label.toUpperCase()} ${colSuffix++}`;
+    }
     setDraftDefs((prev) => ({
       ...prev,
-      [key]: { label, hedonik: `${prefix} ${label.toUpperCase()}` },
+      [key]: { label, hedonik: colName },
     }));
     setDraftActive((prev) => [...prev, key]);
     setNewLabel('');
@@ -204,7 +231,21 @@ export const VariableManagerModal: React.FC<VariableManagerModalProps> = ({
           <button
             type="button"
             onClick={() => {
-              onSave(draftActive, draftDefs);
+              const cleanedDefs: VariableDefs = {};
+              const usedCols = new Set<string>();
+              draftActive.forEach((k) => {
+                const raw = draftDefs[k] || { label: k, hedonik: k };
+                const cleanLabel = raw.label.trim() || k;
+                const baseCol = raw.hedonik.trim() || cleanLabel.toUpperCase();
+                let uniqueCol = baseCol;
+                let dup = 2;
+                while (usedCols.has(uniqueCol.toUpperCase())) {
+                  uniqueCol = `${baseCol}_${dup++}`;
+                }
+                usedCols.add(uniqueCol.toUpperCase());
+                cleanedDefs[k] = { label: cleanLabel, hedonik: uniqueCol };
+              });
+              onSave(draftActive, cleanedDefs);
               onClose();
             }}
             className="h-8 px-4 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
@@ -400,11 +441,19 @@ export const TargetModal: React.FC<TargetModalProps> = ({
 
 /* ==================== SMART EXCEL / CSV IMPORT MODAL ==================== */
 
+const SUPPORTED_SPREADSHEET_EXT_RE = /\.(xlsx|xls|xlsb|ods|csv|tsv|txt)$/i;
+
+export function isSupportedSpreadsheetFile(fileName: string): boolean {
+  return SUPPORTED_SPREADSHEET_EXT_RE.test(fileName.trim());
+}
+
 interface ImportExcelModalProps {
   open: boolean;
   onClose: () => void;
   currentMode: TestMode;
   onImportDataset: (dataset: ImportedDataset) => void;
+  initialFile?: File | null;
+  onInitialFileConsumed?: () => void;
 }
 
 export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
@@ -412,6 +461,8 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
   onClose,
   currentMode,
   onImportDataset,
+  initialFile,
+  onInitialFileConsumed,
 }) => {
   const [fileName, setFileName] = useState('');
   const [sheets, setSheets] = useState<ParsedSheet[]>([]);
@@ -424,6 +475,8 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
   const [draftPanelDate, setDraftPanelDate] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     if (!open) {
@@ -437,6 +490,8 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
       setDraftSampleNames([]);
       setDraftPanelDate('');
       setErrorMsg('');
+      setIsDragging(false);
+      dragDepthRef.current = 0;
     }
   }, [open]);
 
@@ -466,7 +521,13 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
     }
   }, [sheets, selectedSheetIdx, layoutChoice, modeChoice, currentMode, fileName]);
 
-  const handleFileChange = async (file: File) => {
+  const handleFileChange = useCallback(async (file: File) => {
+    if (!isSupportedSpreadsheetFile(file.name)) {
+      setFileName(file.name);
+      setSheets([]);
+      setErrorMsg('Format file tidak didukung. Gunakan file Excel (.xlsx, .xls, .xlsb, .ods) atau CSV (.csv, .tsv).');
+      return;
+    }
     setLoading(true);
     setErrorMsg('');
     setFileName(file.name);
@@ -484,6 +545,53 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
       setSheets([]);
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && initialFile) {
+      void handleFileChange(initialFile);
+      onInitialFileConsumed?.();
+    }
+  }, [open, initialFile, handleFileChange, onInitialFileConsumed]);
+
+  const handleDragEnter = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    if (e.dataTransfer?.types?.includes('Files')) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    if (!isDragging && e.dataTransfer?.types?.includes('Files')) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragging(false);
+    const droppedFile = e.dataTransfer?.files?.[0];
+    if (droppedFile) {
+      void handleFileChange(droppedFile);
     }
   };
 
@@ -528,11 +636,31 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
       }
     >
       <div className="space-y-3.5 text-xs">
-        {/* Upload dropzone */}
-        <label className="flex flex-col items-center justify-center p-5 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/50 hover:border-blue-500 transition-colors cursor-pointer text-center">
-          <Upload className="w-6 h-6 text-blue-600 dark:text-blue-400 mb-1.5" />
+        {/* Upload dropzone (click or drag-and-drop) */}
+        <label
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`flex flex-col items-center justify-center p-5 rounded-lg border-2 border-dashed transition-colors cursor-pointer text-center ${
+            isDragging
+              ? 'border-blue-500 bg-blue-50/90 dark:bg-blue-950/50 ring-2 ring-blue-500/20'
+              : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/50 hover:border-blue-500'
+          }`}
+        >
+          <Upload
+            className={`w-6 h-6 mb-1.5 transition-transform ${
+              isDragging
+                ? 'text-blue-600 dark:text-blue-300 scale-110'
+                : 'text-blue-600 dark:text-blue-400'
+            }`}
+          />
           <div className="font-semibold text-slate-800 dark:text-slate-100">
-            {fileName ? `File dipilih: ${fileName}` : 'Pilih file Excel (.xlsx / .xls) atau CSV (.csv)'}
+            {isDragging
+              ? 'Lepaskan file di sini untuk memproses...'
+              : fileName
+                ? `File dipilih: ${fileName} (klik atau seret file lain untuk mengganti)`
+                : 'Seret & lepas file Excel (.xlsx / .xls) / CSV di sini, atau klik untuk memilih'}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
             Otomatis membaca MS Forms, mengabaikan kolom metadata kiri, mengambil Tanggal Panel, &amp; memetakan blok sampel + komentar
@@ -623,12 +751,53 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
 
         {preview && (
           <div className="space-y-3">
-            {preview.isMsForms && (
-              <div className="p-2 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 text-[11px] flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                <span>
-                  Format <strong>Microsoft Forms</strong> terdeteksi — skala 1–5, atribut, dan blok sampel dipetakan otomatis.
-                </span>
+            {(preview.isMsForms ||
+              preview.recommendedHedonikFormat === 'panel_komersial' ||
+              preview.hasPriceData ||
+              (preview.structuredCommentCount ?? 0) > 0 ||
+              (preview.reconstructedRankingCols ?? 0) > 0) && (
+              <div className="p-2.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 text-[11px] flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400 mt-0.5" />
+                <div className="space-y-1">
+                  <div>
+                    {preview.isMsForms ? (
+                      <>
+                        Format <strong>Microsoft Forms</strong> terdeteksi — skala 1–5, atribut, dan blok sampel dipetakan otomatis.
+                      </>
+                    ) : (
+                      <>
+                        Struktur <strong>Hedonik Panel Komersial (T2B)</strong> terdeteksi — skor atribut dan kolom ulasan per variabel dipetakan otomatis.
+                      </>
+                    )}
+                  </div>
+                  {(preview.recommendedHedonikFormat === 'panel_komersial' ||
+                    preview.hasPriceData ||
+                    (preview.structuredCommentCount ?? 0) > 0 ||
+                    (preview.reconstructedRankingCols ?? 0) > 0) && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {preview.recommendedHedonikFormat === 'panel_komersial' && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 font-semibold text-[10px]">
+                          Format Otomatis: Panel Komersial (T2B ≥75% &amp; Somers&apos; d)
+                        </span>
+                      )}
+                      {preview.hasPriceData && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-semibold text-[10px]">
+                          Persepsi Harga{preview.priceRangeLabel ? ` (${preview.priceRangeLabel})` : ''}
+                        </span>
+                      )}
+                      {(preview.structuredCommentCount ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-[10px]">
+                          {preview.structuredCommentCount} Kolom Ulasan/Komentar Terstruktur
+                        </span>
+                      )}
+                      {(preview.reconstructedRankingCols ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 font-semibold text-[10px]">
+                          Peringkat 1–{preview.reconstructedRankingCols} Tergabung Otomatis
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -762,14 +931,22 @@ export const ImportExcelModal: React.FC<ImportExcelModalProps> = ({
               )}
             </div>
 
-            <div className="text-[11px] text-slate-600 dark:text-slate-400">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
               <strong>Variabel otomatis:</strong>{' '}
-              {preview.activeVariables.map((k) => preview.variableDefs[k]?.label || k).join(', ')}
+              {preview.activeVariables
+                .map((k) => {
+                  const baseLabel = preview.variableDefs[k]?.label || k;
+                  const hasPaired = preview.pairedCommentAttributes?.includes(k);
+                  return hasPaired ? `${baseLabel} (+ Ulasan)` : baseLabel;
+                })
+                .join(', ')}
             </div>
 
             {preview.warnings.length > 0 && (
-              <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px]">
-                {preview.warnings.join(' ')}
+              <div className="p-2.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] space-y-1">
+                {preview.warnings.map((w, wi) => (
+                  <div key={wi}>{w}</div>
+                ))}
               </div>
             )}
 
@@ -942,7 +1119,9 @@ export const ToastContainer: React.FC<{ toasts: ToastItem[]; onDismiss: (id: num
       >
         {t.type === 'success' ? (
           <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-        ) : t.type === 'error' || t.type === 'warning' ? (
+        ) : t.type === 'error' ? (
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+        ) : t.type === 'warning' ? (
           <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
         ) : (
           <Info className="w-4 h-4 shrink-0 text-blue-600" />
